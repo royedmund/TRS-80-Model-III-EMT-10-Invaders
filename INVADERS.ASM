@@ -1,5 +1,5 @@
 ; ============================================================================
-; STAR SIEGE v0.8 - cassette laser and explosions - TRS-80 Model III / Yamaha EMT-10
+; STAR SIEGE v0.9 GM prototype - TRS-80 Model III
 ; Original recreation inspired by Space Intruders (1980), not a port of its code.
 ; Original Space Invaders-style game. MIT licence - see LICENSE.
 ; ============================================================================
@@ -109,11 +109,7 @@ menu_wait:
     jp nz,clock25
     bit 3,a
     jp nz,clock30
-    ld c,1
-    bit 4,a
-    jp nz,clock25
-    bit 5,a
-    jp z,menu_actions
+    jp menu_actions
 clock30:
     ld b,6
     jp clock_set
@@ -212,6 +208,9 @@ score_reset:
     ld (qpos),a
     ld (musicindex),a
     ld (musiclive),a
+    ld (fxpending),a
+    ld (fxactive),a
+    ld (fxwait),a
     ld (streaming),a
     ld (oldbass),a
     ld (oldupper),a
@@ -223,24 +222,10 @@ score_reset:
     ld a,(0x4288)
     ld (musicclock),a
     ld de,queue
-    ld a,(buffered)
-    or a
-    jp z,game_music_setup
-    ld (streaming),a
-    ld a,(musicrate)
-    cp 5
-    ld a,253                  ; FD: timed start at 25 Hz.
-    jp z,game_start_token
-    ld a,249                  ; F9: timed start at 30 Hz.
-game_start_token:
-    ld (queue),a
-    inc de
-game_music_setup:
     ld hl,setup_midi
-    ld bc,14
+    ld bc,54
     ldir
-    ld a,(streaming)
-    add a,14
+    ld a,54
     ld (qcount),a
     jp newwave
 
@@ -1512,6 +1497,13 @@ effect_normal:
     ld b,a
     xor a
     ld (effect),a
+    ld a,(midi)
+    or a
+    jp z,fx_cassette
+    ld a,b
+    ld (fxpending),a
+    ret
+fx_cassette:
     ld a,b
     ld hl,fx_laser_data
     cp 1
@@ -1584,7 +1576,7 @@ fx_ufo_data:
 ; ready, return without changing state. Send queue[qpos] to EB, increment
 ; qpos and decrement qcount. Reset qpos to zero after the final byte.
 ; This is a single pending batch, not a circular FIFO. Producers must wait
-; for qcount=0; queue capacity 18 bytes. Clobbers AF/DE/HL, preserves BC.
+; for qcount=0; queue capacity 96 bytes. Clobbers AF/DE/HL, preserves BC.
 ; No parsing, ASCII conversion or line endings: full binary MIDI status
 ; bytes are transmitted. The external bridge handles MIDI baud conversion.
 midi_pump:
@@ -1617,6 +1609,7 @@ music_service:
     or a
     ret z
     call midi_pump
+    call gm_fx_service
     ; Consume at most one elapsed clock tick per call, and never overwrite
     ; a pending batch. Repeated calls catch up on ticks missed by rendering.
 music_tick:
@@ -1635,23 +1628,21 @@ music_tick:
     ; Unsigned byte wrap is intentional (service must occur within 256 ticks).
     ld hl,musicclock
     inc (hl)
+    ld a,(fxwait)
+    or a
+    jp z,gm_clock_music
+    dec a
+    ld (fxwait),a
+gm_clock_music:
     ld a,(musicwait)
     dec a
     ld (musicwait),a
     jp z,music_due
-    ld a,(streaming)
-    or a
-    ret z
-    ; Send tick tokens even during rests to keep Nano deadlines advancing.
-    ld a,248                  ; F8: next transport tick.
-    ld (queue),a
-    ld a,1
-    ld (qcount),a
     ret
 
 ; Read one bass and one upper pitch from parallel 16-entry tables.
 ; Queue 80 oldbass 00, 80 oldupper 00, 90 bass 50, 90 upper 44 (hex).
-; Both voices are channel 1: EMT-10 Bass Split routes notes by pitch.
+; Independent GM channels 1 and 2.
 ; Initial old pitches are zero (harmless note-offs at first beat). Advance
 ; index modulo 16, record new pitches, publish qcount last.
 ; Recalculate the interval at each note pair from formation depth.
@@ -1669,11 +1660,6 @@ music_due:
     add hl,de
     ld c,(hl)
     ld hl,queue
-    ld a,(streaming)
-    or a
-    jp z,music_payload
-    ld (hl),248               ; Tick token must precede its MIDI payload.
-    inc hl
 music_payload:
     ld (hl),128
     inc hl
@@ -1682,7 +1668,7 @@ music_payload:
     inc hl
     ld (hl),0
     inc hl
-    ld (hl),128
+    ld (hl),129
     inc hl
     ld a,(oldupper)
     ld (hl),a
@@ -1695,7 +1681,7 @@ music_payload:
     inc hl
     ld (hl),80
     inc hl
-    ld (hl),144
+    ld (hl),145
     inc hl
     ld (hl),c
     inc hl
@@ -1708,10 +1694,64 @@ music_payload:
     inc a
     and 15
     ld (musicindex),a
-    ld a,(streaming)
-    add a,12
+    ld a,12
     ld (qcount),a
     ret
+
+; One active layered effect; release before retriggering. No busy wait.
+gm_fx_service:
+    ld a,(qcount)
+    or a
+    ret nz
+    ld a,(fxactive)
+    or a
+    jp z,gm_fx_start
+    ld a,(fxpending)
+    or a
+    jp nz,gm_fx_release
+    ld a,(fxwait)
+    or a
+    ret nz
+gm_fx_release:
+    ld a,(fxactive)
+    ld hl,gm_fx_off
+    call gm_fx_lookup
+    ld de,queue
+    ld bc,6
+    ldir
+    xor a
+    ld (fxactive),a
+    ld a,6
+    ld (qcount),a
+    ret
+gm_fx_start:
+    ld a,(fxpending)
+    or a
+    ret z
+    ld (fxactive),a
+    ld hl,gm_fx_on
+    call gm_fx_lookup
+    ld de,queue
+    ld bc,6
+    ldir
+    xor a
+    ld (fxpending),a
+    ld a,5
+    ld (fxwait),a
+    ld a,6
+    ld (qcount),a
+    ret
+gm_fx_lookup:
+    dec a
+    ld e,a
+    add a,a
+    add a,e
+    add a,a
+    ld e,a
+    ld d,0
+    add hl,de
+    ret
+
 ; Adaptive soundtrack: ay=2 starts a wave; ay=6 is the last playable
 ; depth before game over at ay=7. Clamp for defensive use and tests.
 ; 25/30 Hz tables approximate the same rising pulse rate. A new wave
@@ -1755,58 +1795,19 @@ midi_stop:
     ld a,(midi)
     or a
     ret z
-    ld a,(streaming)
-    or a
-    jp z,stop_raw
-    ; FC cancels pending timed notes even between bytes of a message.
-    xor a
-    ld (qpos),a
-    ld a,252
-    ld (queue),a
-    ld a,1
-    ld (qcount),a
     call intro_flush
-    xor a
-    ld (streaming),a
-    ret
-stop_raw:
-    ld bc,8192
-flush_loop:
-    push bc
-    call midi_pump
-    pop bc
-    ld a,(qcount)
-    or a
-    jp z,flush_done
-    dec bc
-    ld a,b
-    or c
-    jp nz,flush_loop
-    ret
-flush_done:
-stop_cleanup:
+    ret nz
     ld hl,cleanup_midi
     ld de,queue
-    ld bc,18
+    ld bc,69
     ldir
     ld a,(oldbass)
     ld (queue+1),a
     ld a,(oldupper)
     ld (queue+4),a
-    ld a,18
+    ld a,69
     ld (qcount),a
-    ld bc,8192
-stop_loop:
-    push bc
-    call midi_pump
-    pop bc
-    ld a,(qcount)
-    or a
-    ret z
-    dec bc
-    ld a,b
-    or c
-    jp nz,stop_loop
+    call intro_flush
     ret
 
 ; Stop music, clear enable, draw final score and menu prompt. No game-over
@@ -1865,7 +1866,7 @@ quit:
 title: db "S T A R   S I E G E",0
 pointsmsg: db "25 / 20 / 10   MYSTERY 500",0
 help1: db "LEFT / RIGHT = MOVE   SPACE = FIRE",0
-help2: db "2/3 RAW 25/30HZ  4/5 BUFFERED 25/30HZ",0
+help2: db "2/3 GM MIDI 25/30HZ",0
 help3: db "ENTER = TITLE MUSIC   CLEAR = FX ONLY",0
 help4: db "BREAK = QUIT   DESTROY THE INVADERS",0
 demomsg: db "SPACE = DEMO / AUTO AFTER 6 SEC",0
@@ -1929,15 +1930,25 @@ leadline: db 67,72,70,74,70,75,74,77,72,77,75,79,69,74,72,67
 ; 14 bytes: CC64,66,67,123 value 0, then program change 71.
 ; cleanup_midi is 18 bytes with two placeholder note-offs; patched at exit.
 ; intro_setup is the same four controller resets without a patch change.
-setup_midi: db 176,64,0,176,66,0,176,67,0,176,123,0,192,71
-cleanup_midi: db 128,0,0,128,0,0,176,64,0,176,66,0,176,67,0,176,123,0
+setup_midi: db 176,0,0,176,32,0,192,38,177,0,0,177,32,0,193,62,179,0,0,179,32,0,195,81,181,0,0,181,32,0,197,118,182,0,0,182,32,0,198,55,180,0,0,180,32,0,196,100,185,0,0,185,32,0
+cleanup_midi: db 128,0,0,129,0,0,176,64,0,176,123,0,176,120,0,177,64,0,177,123,0,177,120,0,179,64,0,179,123,0,179,120,0,181,64,0,181,123,0,181,120,0,182,64,0,182,123,0,182,120,0,180,64,0,180,123,0,180,120,0,185,64,0,185,123,0,185,120,0
 intro_setup: db 176,64,0,176,66,0,176,67,0,176,123,0
+gm_fx_on:
+    db 147,88,105,153,42,75
+    db 149,43,118,153,49,108
+    db 150,43,120,153,36,125
+    db 148,36,125,153,57,120
+gm_fx_off:
+    db 131,88,0,137,42,0
+    db 133,43,0,137,49,0
+    db 134,43,0,137,36,0
+    db 132,36,0,137,57,0
 ; Auto-generated by embed_intro.py. Do not edit these records by hand.
 ; Each record: absolute timer tick, byte count (<=18), MIDI payload.
 ; Count zero = end marker. intro_pitches is a zero-terminated cleanup list.
 ; BEGIN GENERATED INTRO TABLES
 intro25:
-    db 0,5,192,55,144,36,86
+    db 0,5,192,38,144,36,86
     db 9,3,128,36,0
     db 13,3,144,36,67
     db 22,3,128,36,0
@@ -1982,7 +1993,7 @@ intro25:
     db 200,3,176,123,0
     db 200,0
 intro30:
-    db 0,5,192,55,144,36,86
+    db 0,5,192,38,144,36,86
     db 11,3,128,36,0
     db 15,3,144,36,67
     db 26,3,128,36,0
@@ -2089,7 +2100,10 @@ row_dest: dw 0                  ; Cached destination, advances seven cells per a
 row_shot: db 0                  ; Current row can intersect active laser.
 row_sprite: dw 0                ; Cached packed sprite pointer for current row.
 flagptr: dw 0                   ; Pointer to current presence flag.
-queue: ds 18                    ; 18-byte linear UART batch.
+fxpending: db 0
+fxactive: db 0
+fxwait: db 0
+queue: ds 96                    ; 96-byte linear UART batch.
 aliens: ds 35                   ; 5 rows x 7 live flags.
 shield: ds 128                  ; Two rows, each 64 cells.
 screen: ds 1024                 ; 64*16 off-screen character buffer.
