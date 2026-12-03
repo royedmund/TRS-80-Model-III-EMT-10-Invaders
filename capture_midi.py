@@ -7,6 +7,9 @@ p.add_argument('capture',type=Path)
 a=p.parse_args(); data=a.capture.read_bytes(); i=0; notes=set(); counts={}
 while i<len(data):
     start=i; s=data[i]; i+=1
+    if s in (0x58,0xf4):
+        print(f'{start:06X}  {s:02X}  Live session '+('open' if s==0x58 else 'close'))
+        continue
     kind=s&0xf0; channel=(s&15)+1
     if kind not in (0x80,0x90,0xb0,0xc0):
         raise SystemExit(f'Unexpected status {s:02X} at {start}; expected full MIDI status')

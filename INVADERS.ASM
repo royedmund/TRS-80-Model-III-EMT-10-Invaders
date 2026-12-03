@@ -8,7 +8,7 @@
 ;   Select the actual LDOS timer frequency (25 or 30 Hz) at the menu.
 ;   LDOS interrupts must remain active to update TIMER$. No DI/EI or custom ISR.
 ;   Model I and TRSDOS compatibility have not been established.
-;   MIDI is optional: external 9600 8N1 RS-232-to-31250 MIDI bridge required.
+;   MIDI is optional: shared Pico 2 v0.4 live MIDI interface, 19200 8N1 required.
 ;   Cassette effects and MIDI output are separate physical audio paths.
 ;
 ; HARDWARE INTERFACE (addresses in hexadecimal)
@@ -58,7 +58,6 @@ start:
     ld sp,stacktop
     xor a
     ld (midi),a
-    ld (buffered),a
     out (0xff),a
     ld a,5                   ; Default 25 Hz until user chooses clock.
     ld (musicrate),a
@@ -69,7 +68,6 @@ menu:
     xor a
     ld (demo),a
     ld (midi),a
-    ld (streaming),a
     call blank
     ld hl,pointsmsg
     ld de,screen+80
@@ -96,24 +94,17 @@ menu:
     call show_audio_mode
     call menu_timer_reset
 
-; 2/3 select raw 25/30 Hz; 4/5 select buffered 25/30 Hz.
-; The latter require MIDIPLAY v0.8/v0.9 compatible Nano firmware.
-; Clock and transport remain selected until changed; default is raw 25 Hz.
+; 2/3 select 25/30 Hz LDOS timer. One live MIDI transport.
 menu_wait:
     ld a,(0x3840)
     bit 2,a
     jp nz,quit
     ld a,(0x3810)
-    ld c,0
     bit 2,a
     jp nz,clock25
     bit 3,a
     jp nz,clock30
-    ld c,1
-    bit 4,a
-    jp nz,clock25
-    bit 5,a
-    jp z,menu_actions
+    jp menu_actions
 clock30:
     ld b,6
     jp clock_set
@@ -122,15 +113,10 @@ clock25:
 clock_set:
     ld a,(musicrate)
     cp b
-    jp nz,clock_changed
-    ld a,(buffered)
-    cp c
     jp z,menu_actions
 clock_changed:
     ld a,b
     ld (musicrate),a
-    ld a,c
-    ld (buffered),a
     call show_audio_mode
     call menu_timer_reset
 menu_actions:
@@ -157,12 +143,7 @@ menu_limit:
     jp nc,demo_start
     jp menu_wait
 show_audio_mode:
-    ; All four strings have identical lengths; overwrite the old status.
     ld hl,raw25msg
-    ld a,(buffered)
-    or a
-    jp z,show_clock
-    ld hl,buf25msg
 show_clock:
     ld a,(musicrate)
     cp 5
@@ -182,10 +163,24 @@ menu_music:
     ld (midi),a
     xor a
     out (0xe8),a
-    ld a,0xee
+    ld a,0xff
     out (0xe9),a
     ld a,0x6f
     out (0xea),a
+    ld a,0x58
+    ld (queue),a
+    xor a
+    ld (qpos),a
+    inc a
+    ld (qcount),a
+    call intro_flush
+    jp z,open_intro_ok
+    xor a
+    ld (midi),a
+    ld (qcount),a
+    ld (qpos),a
+    jp begin
+open_intro_ok:
     call title_intro
 
 ; ==========================================================================
@@ -212,7 +207,6 @@ score_reset:
     ld (qpos),a
     ld (musicindex),a
     ld (musiclive),a
-    ld (streaming),a
     ld (oldbass),a
     ld (oldupper),a
     ld a,1
@@ -223,24 +217,10 @@ score_reset:
     ld a,(0x4288)
     ld (musicclock),a
     ld de,queue
-    ld a,(buffered)
-    or a
-    jp z,game_music_setup
-    ld (streaming),a
-    ld a,(musicrate)
-    cp 5
-    ld a,253                  ; FD: timed start at 25 Hz.
-    jp z,game_start_token
-    ld a,249                  ; F9: timed start at 30 Hz.
-game_start_token:
-    ld (queue),a
-    inc de
-game_music_setup:
     ld hl,setup_midi
     ld bc,14
     ldir
-    ld a,(streaming)
-    add a,14
+    ld a,14
     ld (qcount),a
     jp newwave
 
@@ -429,11 +409,13 @@ intro_loop:
 ; round. SPACE instead retains MIDI; BREAK cleans up then exits.
 intro_mute:
     call intro_cleanup
+    call live_close
     xor a
     ld (midi),a
     ret
 intro_break:
     call intro_cleanup
+    call live_close
     xor a
     ld (midi),a
     jp quit
@@ -1575,7 +1557,7 @@ fx_ufo_data:
     db 0
 
 ; MIDI queue: send only if transmitter ready; never wait in gameplay.
-; 12 MIDI bytes per beat, plus one tick token in timed mode.
+; 12 MIDI bytes per beat.
 
 ; ==========================================================================
 ; 11 / NON-BLOCKING RS-232 MIDI QUEUE
@@ -1639,14 +1621,6 @@ music_tick:
     dec a
     ld (musicwait),a
     jp z,music_due
-    ld a,(streaming)
-    or a
-    ret z
-    ; Send tick tokens even during rests to keep Nano deadlines advancing.
-    ld a,248                  ; F8: next transport tick.
-    ld (queue),a
-    ld a,1
-    ld (qcount),a
     ret
 
 ; Read one bass and one upper pitch from parallel 16-entry tables.
@@ -1669,12 +1643,6 @@ music_due:
     add hl,de
     ld c,(hl)
     ld hl,queue
-    ld a,(streaming)
-    or a
-    jp z,music_payload
-    ld (hl),248               ; Tick token must precede its MIDI payload.
-    inc hl
-music_payload:
     ld (hl),128
     inc hl
     ld a,(oldbass)
@@ -1708,8 +1676,7 @@ music_payload:
     inc a
     and 15
     ld (musicindex),a
-    ld a,(streaming)
-    add a,12
+    ld a,12
     ld (qcount),a
     ret
 ; Adaptive soundtrack: ay=2 starts a wave; ay=6 is the last playable
@@ -1755,21 +1722,6 @@ midi_stop:
     ld a,(midi)
     or a
     ret z
-    ld a,(streaming)
-    or a
-    jp z,stop_raw
-    ; FC cancels pending timed notes even between bytes of a message.
-    xor a
-    ld (qpos),a
-    ld a,252
-    ld (queue),a
-    ld a,1
-    ld (qcount),a
-    call intro_flush
-    xor a
-    ld (streaming),a
-    ret
-stop_raw:
     ld bc,8192
 flush_loop:
     push bc
@@ -1782,7 +1734,7 @@ flush_loop:
     ld a,b
     or c
     jp nz,flush_loop
-    ret
+    jp live_close
 flush_done:
 stop_cleanup:
     ld hl,cleanup_midi
@@ -1802,12 +1754,19 @@ stop_loop:
     pop bc
     ld a,(qcount)
     or a
-    ret z
+    jp z,live_close
     dec bc
     ld a,b
     or c
     jp nz,stop_loop
-    ret
+live_close:
+    xor a
+    ld (qpos),a
+    ld a,0xf4
+    ld (queue),a
+    ld a,1
+    ld (qcount),a
+    jp intro_flush
 
 ; Stop music, clear enable, draw final score and menu prompt. No game-over
 ; music yet. ENTER returns to the title, BREAK exits; no disk score saving.
@@ -1865,16 +1824,14 @@ quit:
 title: db "S T A R   S I E G E",0
 pointsmsg: db "25 / 20 / 10   MYSTERY 500",0
 help1: db "LEFT / RIGHT = MOVE   SPACE = FIRE",0
-help2: db "2/3 RAW 25/30HZ  4/5 BUFFERED 25/30HZ",0
+help2: db "2/3 SELECT LDOS 25/30HZ",0
 help3: db "ENTER = TITLE MUSIC   CLEAR = FX ONLY",0
 help4: db "BREAK = QUIT   DESTROY THE INVADERS",0
 demomsg: db "SPACE = DEMO / AUTO AFTER 6 SEC",0
 demohud: db "DEMO - KEY FOR MENU",0
 ; 19 characters plus terminator each; show_audio_mode relies on stride 20.
-raw25msg: db "RAW 25HZ           ",0
-raw30msg: db "RAW 30HZ           ",0
-buf25msg: db "BUFFERED 25HZ      ",0
-buf30msg: db "BUFFERED 30HZ      ",0
+raw25msg: db "PICO 25HZ          ",0
+raw30msg: db "PICO 30HZ          ",0
 demo_lanes: db 13,29,45,59
 intromsg: db "INTRO: SPACE = SKIP   CLEAR = MUTE",0
 hud: db "SCORE:0000  HI:0000  LIVES:0  WAVE:0",0
@@ -2048,8 +2005,6 @@ musicrate: db 6                 ; Ticks per gameplay note pair (5/6).
 musicwait: db 0                 ; LDOS ticks to next pair.
 musicclock: db 0                ; Last consumed LDOS tick (modulo 256).
 musiclive: db 0                 ; Set after first render, retained across waves.
-buffered: db 0                  ; Menu selection: 1 requires timed Nano firmware.
-streaming: db 0                 ; Active timed gameplay stream, never during title.
 musicindex: db 0                ; Index 0..15 into both melody tables.
 oldbass: db 0                   ; Last queued bass pitch.
 oldupper: db 0                  ; Last queued upper pitch.

@@ -96,14 +96,14 @@ def assemble(passno):
  return bytes(out)
 assemble(1);data=assemble(2)
 cmd=bytearray()
-for i in range(0,len(data),254):
- b=data[i:i+254];cmd+=bytes([1,(len(b)+2)&255])+struct.pack('<H',origin+i)+b
+for i in range(0,len(data),128):
+ b=data[i:i+128];cmd+=bytes([1,(len(b)+2)&255])+struct.pack('<H',origin+i)+b
 cmd+=bytes([2,2])+struct.pack('<H',symbols['start'])
 (root/'INVADERS.CMD').write_bytes(cmd)
 # Round-trip verification of all load records and transfer address.
 i=0;recovered=bytearray()
 while cmd[i]==1:
- n=cmd[i+1] or 256;addr=int.from_bytes(cmd[i+2:i+4],'little');assert addr==origin+len(recovered)
+ n=cmd[i+1];assert 3<=n<=130;addr=int.from_bytes(cmd[i+2:i+4],'little');assert addr==origin+len(recovered)
  recovered+=cmd[i+4:i+2+n];i+=2+n
 assert recovered==data and cmd[i:]==b'\x02\x02'+struct.pack('<H',origin)
 (root/'INVADERS.MAP').write_text('\n'.join(f'{v:04X} {k}' for k,v in sorted(symbols.items(),key=lambda x:x[1]))+'\n')
