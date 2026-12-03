@@ -60,7 +60,7 @@ See PERFORMANCE.md for measured instruction-cost comparisons and reproduction co
 
 ## UART invariant
 
-`qcount` is the number of pending bytes, `qpos` is the read offset. Producers may fill the 18-byte batch only after the previous batch is drained. `midi_pump` sends at most one byte if EA bit 6 is ready and resets `qpos` when the queue becomes empty. Full status bytes are used, not running status. Preserve this contract if adding new music or sound routines. Cleanup uses bounded polling rather than waiting indefinitely on a missing UART; messages are not guaranteed to reach a disconnected device.
+`qcount` is the number of pending bytes, `qpos` is the read offset. Producers may fill the 18-byte batch only after the previous batch is drained. `midi_pump` sends at most one byte if EA bit 6 is ready and resets `qpos` when the queue becomes empty. Full status bytes are used, not running status. 58h opens the shared Pico live session and F4h closes it. Preserve this contract if adding new music or sound routines. Cleanup uses bounded polling rather than waiting indefinitely on a missing UART; messages are not guaranteed to reach a disconnected device.
 
 ## Build and regression checks
 
@@ -74,4 +74,4 @@ The assembler supports the limited syntax used by this source; it is not a full 
 
 ## Current constraints
 
-Single player, one laser and one bomb, fixed 35-alien formation bounds, mystery UFO worth 500, session-only high score, no victory or game-over music yet. Score wraps at 10000, wave display is a single hexadecimal digit, and wave state is an eight-bit counter. The game uses a private stack and assumes RAM 6000H–7496H is available. It clears the display and restores the original stack at exit, but does not restore the previous UART settings. Hardware audio and timing remain to be tested.
+Single player, one laser and one bomb, fixed 35-alien formation bounds, mystery UFO worth 500, session-only high score, no victory or game-over music yet. Score wraps at 10000, wave display is a single hexadecimal digit, and wave state is an eight-bit counter. The game uses a private stack and assumes RAM 6000H–763CH is available. It clears the display and restores the original stack at exit, but does not restore the previous UART settings. Hardware audio and timing remain to be tested.

@@ -149,17 +149,17 @@ def expected_intro(clock):
   at,n=c.mem[i:i+2];i+=2
   if not n or at==(200 if clock=='2' else 240):break
   out.extend(c.mem[i:i+n]);i+=n
- return bytes.fromhex('B04000 B04200 B04300 B07B00')+out
+ return bytes.fromhex('58 B04000 B04200 B04300 B07B00')+out
 if __name__=='__main__':
  for mode,clock,ready,action in [('midi','2',True,'full'),('midi','3',True,'full'),('midi','3',True,'skip'),('midi','3',True,'mute'),('fx','3',True,'full'),('midi','3',False,'full'),('midi','3',True,'break')]:
   c=CPU(mode,clock,uart_ok=ready,action=action).run();raw=bytes(v for _,v in c.uart)
   assert c.sp==0xf000
-  if action=='break':assert not c.seen_game and raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00'))
+  if action=='break':assert not c.seen_game and raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
   else:
    assert c.seen_game and c.fired and c.moved,(mode,clock,action,c.seen_game,c.fired,c.moved)
    assert any(p==255 and v==1 for p,v in c.ports),'no cassette pulses'
   if mode=='midi' and ready:
-   assert raw.startswith(bytes.fromhex('B04000 B04200 B04300 B07B00 C037'))
+   assert raw.startswith(bytes.fromhex('58 B04000 B04200 B04300 B07B00 C037'))
    if action=='full':
     assert raw.startswith(expected_intro(clock)),(clock,raw.hex())
     assert c.game_tick-c.intro_tick in ((200,201,202,203) if clock=='2' else (240,241,242,243)),(clock,c.game_tick,c.intro_tick)
@@ -167,7 +167,7 @@ if __name__=='__main__':
     assert raw[c.game_uart:].startswith(bytes.fromhex('B04000 B04200 B04300 B07B00 C047'))
     assert bytes.fromhex('902450 904344') in raw[c.game_uart:]
    if action=='mute':assert len(raw)==c.game_uart
-   assert raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00'))
+   assert raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
   else:assert not raw
   print(f'PASS {mode} clock={clock} UART={ready} intro={action}: {len(raw)} UART bytes; gameplay={c.seen_game}; score={c.max_score}; intro ticks={None if c.game_tick is None or c.intro_tick is None else c.game_tick-c.intro_tick}')
 
