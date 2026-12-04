@@ -159,14 +159,14 @@ menu_timer_reset:
     ret
 menu_skip:
     call live_open
-    jp begin
+    jp begin_release
 menu_music:
     call live_open
     ld a,(midi)
     or a
     jp z,begin
     call title_intro
-    jp begin
+    jp begin_release
 
 ; Open the existing live protocol; bounded UART and GM reset settling.
 live_open:
@@ -2314,3 +2314,13 @@ shield: ds 128                  ; Two rows, each 64 cells.
 screen: ds 1024                 ; 64*16 off-screen character buffer.
 stack: ds 128                   ; 128-byte private descending stack storage.
 stacktop:                       ; Initial SP points just above stack allocation.
+
+; CLEAR can start or skip the title at the menu. Require its release
+; before gameplay interprets it as the return-to-menu command.
+begin_release:
+    ld a,(0x3840)
+    bit 2,a
+    jp nz,quit
+    bit 1,a
+    jp nz,begin_release
+    jp begin

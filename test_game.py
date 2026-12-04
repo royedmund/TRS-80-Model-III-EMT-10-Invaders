@@ -61,6 +61,7 @@ class CPU:
     age=self.ticks-self.intro_tick
     key=({'skip':128,'mute':2,'break':4}.get(self.action,0) if age>=30 else 0)
    else:key=(1 if self.mode=='midi' else 2)
+   if p==SYMS.get('begin_release'):key=0
    if self.mode.startswith('demo'):
     active=self.mem[SYMS['demo']]
     if active and self.demo_enter is None:self.demo_enter=self.ticks
