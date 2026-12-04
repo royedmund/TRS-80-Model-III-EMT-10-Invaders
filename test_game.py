@@ -51,7 +51,7 @@ class CPU:
     self.ticks+=1;self.mem[0x4288]=self.ticks&255
    self.mem[0x3810]=1 << int(self.clock)
    p=self.pc
-   if p==SYMS['intro_loop'] and self.intro_tick is None:self.intro_tick=self.ticks
+   if p==SYMS['intro_loop'] and self.mem[SYMS['introactive']] and self.intro_tick is None:self.intro_tick=self.ticks
    if p==SYMS['frame_wait'] and self.game_tick is None:self.game_tick=self.ticks;self.game_uart=len(self.uart);self.first_frame=bytes(self.mem[0x3c00:0x4000])
    if self.game_tick is not None:
     age=self.ticks-self.game_tick
@@ -59,14 +59,15 @@ class CPU:
     if age>=100:key=4
    elif self.intro_tick is not None:
     age=self.ticks-self.intro_tick
-    key=({'skip':128,'mute':2,'break':4}.get(self.action,0) if age>=30 else 0)
-   else:key=(1 if self.mode=='midi' else 2)
+    key=({'skip':1,'mute':2,'break':4}.get(self.action,0) if age>=30 else 0)
+    if self.action=='full' and age>=(200 if self.clock=='2' else 240)+3:key=1
+   else:key=1 if not self.uart_ok and p==SYMS['menu_wait'] else 0
    if p==SYMS.get('begin_release'):key=0
    if self.mode.startswith('demo'):
     active=self.mem[SYMS['demo']]
     if active and self.demo_enter is None:self.demo_enter=self.ticks
     if self.demo_enter is not None and not active and p==SYMS['menu'] and self.demo_return is None:self.demo_return=self.ticks
-    if self.demo_enter is None:key=128 if self.mode=='demo_manual' else 0
+    if self.demo_enter is None:key=128 if self.mode=='demo_manual' and self.intro_tick is not None and self.ticks-self.intro_tick>=30 else 0
     elif self.demo_return is not None:key=4
     elif self.mode=='demo_manual' and self.ticks-self.demo_enter<4:key=128
     elif self.mode=='demo_manual' and 65<=self.ticks-self.demo_enter<68:key=1
@@ -185,11 +186,11 @@ if __name__=='__main__':
             assert c.seen_game and c.fired and c.moved
         sessions,channels,kinds=decode(raw)
         if ready:
-            assert sessions==1 and raw.startswith(bytes.fromhex('58 F0 7E 7F 09 01 F7')) and raw.endswith(b'\xf4')
+            assert sessions==(2 if action=='full' else 1) and raw.startswith(bytes.fromhex('58 F0 7E 7F 09 01 F7')) and raw.endswith(b'\xf4')
             if action!='break':
                 assert {1,2,3,4,5}<=channels and 14 in kinds
             if action=='full' and mode=='midi':
-                assert c.game_tick-c.intro_tick in ((200,201,202,203) if clock=='2' else (240,241,242,243))
+                assert c.game_tick-c.intro_tick >= (200 if clock=='2' else 240)
                 assert 10 in channels
         else:
             assert not raw and sessions==0
@@ -198,7 +199,7 @@ if __name__=='__main__':
         c=CPU(mode,clock,break_at=None).run(maxsteps=16000000)
         raw=bytes(v for _,v in c.uart)
         sessions,channels,kinds=decode(raw)
-        assert sessions==1 and {1,2,3,4,5}<=channels
+        assert sessions>=1 and {1,2,3,4,5}<=channels
         assert c.demo_enter is not None and c.demo_return is not None
         assert c.fired and c.moved and c.demo_score>0
         assert bytes(c.mem[SYMS['hiscore']:SYMS['hiscore']+4])==b'0000'

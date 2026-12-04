@@ -7,7 +7,7 @@ This edition recreates the classic 35-alien formation using the existing documen
 | Section | Entry labels | Responsibility |
 |---|---|---|
 | 01–02 | `start`, `menu`, `begin` | LDOS entry, clock/audio selection, game reset |
-| 03 | `title_intro`, `intro_loop`, `intro_cleanup` | Eight-second title music and safe skip/exit |
+| 03 | `title_intro`, `intro_loop`, `intro_cleanup` | Automatic eight-second menu music, responsive input and safe transitions |
 | 04 | `newwave`, `frame_wait` | Wave initialisation and foreground scheduler |
 | 05–07 | `player`, `advance_shot`, `advance_aliens`, `advance_bomb` | Input, movement, projectiles and damage |
 | 08–09 | `cell`, `blank`, `present`, `text`, `render`, `score_add` | Back buffer, character graphics, alien collisions and scoring |
@@ -20,7 +20,7 @@ The source header contains the memory map, hardware ports, calling convention an
 
 ## Attract mode
 
-`menu_timer_reset` snapshots the low byte of TIMER$. `menu_idle` uses unsigned subtraction so a single wrap is harmless; thresholds are 150/180 ticks for 25/30 Hz. `demo_start` opens a GM live session, resets the lane index and initializes 500/600 observed updates. `demo_keys` returns synthetic keyboard bits; the normal player routine handles movement and firing. The AI first leads the moving UFO by 13 updates; otherwise it scans live flags from the lowest row up and chooses the nearest alien in that row. Within its hitbox it prefers a clear bunker lane. `demo_cancel` gates input until the launch key has been released. `demo_end` is the common CLEAR/menu return path for game and demo; it closes MIDI and clears the demo flag and waits for cancellation keys to release before redrawing the menu. `score_add` does not update high score during demo; audio uses the same GM score and effects. `demo`, `demogate`, `demo_rows`, `demo_target`, `demoticks`, `menutick` are the relevant workspace symbols. The demo uses the normal enemy movement, scoring and collision rules.
+The menu automatically opens live MIDI, initializes the title sequencer and pumps it on each pass. `menu_prepare` cleans up title voices before entering a game or demo. `menu_timer_reset` snapshots the low byte of TIMER$. `menu_idle` uses unsigned subtraction so a single wrap is harmless; thresholds are 150/180 ticks for 25/30 Hz after title completion. `demo_start` opens a GM live session, resets the lane index and initializes 500/600 observed updates. `demo_keys` returns synthetic keyboard bits; the normal player routine handles movement and firing. The AI first leads the moving UFO by 13 updates; otherwise it scans live flags from the lowest row up and chooses the nearest alien in that row. Within its hitbox it prefers a clear bunker lane. `demo_cancel` gates input until the launch key has been released. `demo_end` is the common CLEAR/menu return path for game and demo; it closes MIDI and clears the demo flag and waits for cancellation keys to release before redrawing the menu. `score_add` does not update high score during demo; audio uses the same GM score and effects. `demo`, `demogate`, `demo_rows`, `demo_target`, `demoticks`, `menutick` are the relevant workspace symbols. The demo uses the normal enemy movement, scoring and collision rules.
 
 ## Frame scheduler
 

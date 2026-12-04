@@ -1,5 +1,5 @@
 ; ============================================================================
-; STAR SIEGE v0.9.2 - General MIDI 1 - TRS-80 Model III
+; STAR SIEGE v0.9.3 - General MIDI 1 - TRS-80 Model III
 ; Original recreation inspired by Space Intruders (1980), not a port of its code.
 ; Original Space Invaders-style game. MIT licence - see LICENSE.
 ; ============================================================================
@@ -29,7 +29,7 @@
 ;   New sprite data is original; 6x3 pixel masks packed into TRS-80 blocks.
 
 ; CONTROL FLOW
-;   start -> menu -> optional title_intro -> begin -> newwave -> frame_wait.
+;   start -> menu + automatic title_intro -> begin -> newwave -> frame_wait.
 ;   menu -> demo_start -> begin -> same frame loop -> demo_end -> menu.
 ;   Audio is exclusively MIDI; no cassette-port writes.
 ;   Each observed timer change: player, shot, aliens, bomb, render/collisions,
@@ -67,6 +67,7 @@ menu:
     xor a
     ld (demo),a
     ld (midi),a
+    ld (introactive),a
     call blank
     ld hl,pointsmsg
     ld de,screen+80
@@ -90,11 +91,31 @@ menu:
     ld de,screen+840
     call text
     call present
+    ; Sample a held clock-selection key before starting the title.
+    ld a,(0x3810)
+    bit 2,a
+    jp nz,menu_initial25
+    bit 3,a
+    jp z,menu_initial_ready
+    ld a,6
+    jp menu_initial_store
+menu_initial25:
+    ld a,5
+menu_initial_store:
+    ld (musicrate),a
+menu_initial_ready:
     call show_audio_mode
     call menu_timer_reset
+    call live_open
+    call menu_timer_reset
+    ld a,(midi)
+    or a
+    jp z,menu_wait
+    call title_intro
 
 ; 2/3 select 25/30 Hz LDOS timer. One live MIDI transport.
 menu_wait:
+    call intro_loop
     ld a,(0x3840)
     bit 2,a
     jp nz,quit
@@ -118,6 +139,18 @@ clock_changed:
     ld (musicrate),a
     call show_audio_mode
     call menu_timer_reset
+    ld a,(introactive)
+    or a
+    jp z,menu_actions
+    call intro_cleanup
+    ld a,(midi)
+    or a
+    jp z,menu_intro_failed
+    call title_intro
+    jp menu_actions
+menu_intro_failed:
+    xor a
+    ld (introactive),a
 menu_actions:
     ld a,(0x3840)
     bit 7,a
@@ -127,6 +160,9 @@ menu_actions:
     bit 0,a
     jp nz,menu_music
 menu_idle:
+    ld a,(introactive)
+    or a
+    jp nz,menu_wait
     ; Six seconds of inactivity (150 or 180 ticks, both below wrap).
     ld a,(musicrate)
     cp 5
@@ -158,15 +194,19 @@ menu_timer_reset:
     ld (menutick),a
     ret
 menu_skip:
-    call live_open
-    jp begin_release
 menu_music:
-    call live_open
-    ld a,(midi)
-    or a
-    jp z,begin
-    call title_intro
+    call menu_prepare
     jp begin_release
+
+; Reuse an active title session after draining its notes; otherwise open
+; a new session. The normal game setup restores the gameplay instruments.
+menu_prepare:
+    ld a,(introactive)
+    or a
+    jp z,live_open
+    xor a
+    ld (introactive),a
+    jp intro_cleanup
 
 ; Open the existing live protocol; bounded UART and GM reset settling.
 live_open:
@@ -270,7 +310,7 @@ demo_start:
     ld hl,600
 demo_duration:
     ld (demoticks),hl
-    call live_open
+    call menu_prepare
     jp begin
 
 ; Input A from keyboard matrix. Return NZ on a cancellation; Z otherwise.
@@ -460,22 +500,12 @@ demo_left:
 ; ==========================================================================
 ; 03 / EMBEDDED TITLE MUSIC
 ; ==========================================================================
-; Entry: MIDI enabled, UART already configured, menu visible.
-; Draw the intro status line and use the GM programs established at live_open.
-; Select a generated absolute-tick table and duration: 200 or 240 ticks.
-; Returns to begin on completion, skip; BREAK exits directly.
-; Clobbers AF/BC/DE/HL; updates intro state and queue. No file access.
+; Entry: MIDI enabled and title screen visible. Initialise once; the
+; foreground menu loop services scheduled MIDI without blocking for eight
+; seconds. Natural completion closes the session and starts the idle timer.
 title_intro:
-    ld hl,intromsg
-    ld de,screen+840
-    call text
-    call present
-    xor a
-    ld (qcount),a
-    ld (qpos),a
-    ld (oldbass),a
-    ld (oldupper),a
-    ; GM program setup was sent by live_open.
+    ld a,1
+    ld (introactive),a
     ld hl,intro25
     ld b,200
     ld a,(musicrate)
@@ -489,23 +519,15 @@ intro_clock:
     ld (introlimit),a
     ld a,(0x4288)
     ld (introstart),a
+    ret
 
-; Pump one byte per iteration if ready, then check keyboard.
-; Compute elapsed = (current TIMER$ - introstart) mod 256. The eight-second
-; limit fits in one byte at either clock rate. Only load a new record when
-; the prior queue is empty and its absolute deadline has arrived.
-; Record layout: deadline, payload byte count, full MIDI messages.
-; A zero count terminates. Timeout can bypass the last scheduled record;
-; cleanup independently releases every pitch used by the intro.
+; Pump a single byte and, if due, enqueue one complete timestamped batch.
+; Return to the menu on every pass so ENTER/CLEAR/SPACE/BREAK stay live.
 intro_loop:
+    ld a,(introactive)
+    or a
+    ret z
     call midi_pump
-    ld a,(0x3840)
-    bit 2,a
-    jp nz,intro_break
-    bit 1,a
-    jp nz,intro_finish
-    bit 7,a
-    jp nz,intro_finish
     ld a,(0x4288)
     ld b,a
     ld a,(introstart)
@@ -519,11 +541,11 @@ intro_loop:
     jp c,intro_finish
     ld a,(qcount)
     or a
-    jp nz,intro_loop
+    ret nz
     ld hl,(introptr)
     ld a,b
     cp (hl)
-    jp c,intro_loop
+    ret c
     inc hl
     ld a,(hl)
     or a
@@ -535,18 +557,14 @@ intro_loop:
     ld de,queue
     ldir
     ld (introptr),hl
-    jp intro_loop
-
-; Drain pending bytes and release notes on skip or exit.
-intro_break:
-    call intro_cleanup
-    call live_close
-    xor a
-    ld (midi),a
-    jp quit
-intro_finish:
-    call intro_cleanup
     ret
+
+intro_finish:
+    call midi_stop
+    xor a
+    ld (introactive),a
+    ld (midi),a
+    jp menu_timer_reset
 ; Release all used GM channels before changing score or exiting.
 intro_cleanup:
     call intro_flush
@@ -1994,14 +2012,13 @@ title: db "S T A R   S I E G E",0
 pointsmsg: db "25 / 20 / 10   MYSTERY 500",0
 help1: db "LEFT / RIGHT = MOVE   SPACE = FIRE",0
 help2: db "2/3 SELECT LDOS 25/30HZ",0
-help3: db "ENTER = INTRO   CLEAR = SKIP INTRO",0
+help3: db "ENTER / CLEAR = PLAY GAME",0
 help4: db "IN GAME: CLEAR = MENU  BREAK = QUIT",0
-demomsg: db "SPACE = DEMO / AUTO AFTER 6 SEC",0
+demomsg: db "SPACE = DEMO / AUTO AFTER MUSIC + 6 SEC",0
 demohud: db "DEMO - KEY FOR MENU",0
 ; 19 characters plus terminator each; show_audio_mode relies on stride 20.
 raw25msg: db "GM   25HZ          ",0
 raw30msg: db "GM   30HZ          ",0
-intromsg: db "INTRO: SPACE / CLEAR = SKIP",0
 hud: db "SCORE:0000  HI:0000  LIVES:0  WAVE:0",0
 overmsg: db "G A M E   O V E R",0
 scoremsg: db "FINAL SCORE:",0
@@ -2282,6 +2299,7 @@ intro30:
 ; ==========================================================================
 ; All scalar state is in RAM, initialised as needed. Word values use
 ; Z80 little-endian storage. See individual declarations below.
+introactive: db 0              ; Title sequencer active in menu.
 introptr: dw 0                  ; Current intro table or cleanup pitch-list pointer (word).
 introstart: db 0                ; Timer low byte at intro start.
 introlimit: db 0                ; 200/240 tick deadline.
