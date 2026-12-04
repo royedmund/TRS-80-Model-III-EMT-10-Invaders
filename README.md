@@ -1,6 +1,8 @@
 # Star Siege — General MIDI edition (v0.9.3 development)
 
-**Star Siege — General MIDI Edition** is a new implementation inspired by Tim Walter (TechPrototyper) and his [TRS-80 Space Invaders project](https://github.com/TechPrototyper/trs80-space-invaders). Our version uses General MIDI audio through the shared Pico 2 interface.
+**Acknowledgement:** This is a new implementation inspired by Tim Walter, TechPrototyper.
+
+Original project: [https://github.com/TechPrototyper/trs80-space-invaders](https://github.com/TechPrototyper/trs80-space-invaders)
 
 Project: [TRS-80 Model III MIDI Invaders](https://github.com/royedmund/TRS-80-Model-III-MIDI-Invaders)
 
