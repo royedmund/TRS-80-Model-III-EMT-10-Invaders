@@ -1,4 +1,9 @@
 # Star Siege — General MIDI edition (v0.9.3 development)
+
+**Star Siege — General MIDI Edition** is a new implementation inspired by Tim Walter (TechPrototyper) and his [TRS-80 Space Invaders project](https://github.com/TechPrototyper/trs80-space-invaders). Our version uses General MIDI audio through the shared Pico 2 interface.
+
+Project: [TRS-80 Model III MIDI Invaders](https://github.com/royedmund/TRS-80-Model-III-MIDI-Invaders)
+
 TRS-80 Model III, 48 KB, LDOS 5.3.1. Original Z80 gameplay and graphics; all audio now uses General MIDI 1 via the shared Pico 2 interface. No cassette pulses or EMT-10 native patches.
 
 ## Hardware and controls
@@ -78,3 +83,10 @@ Import INVADERS.CMD into LDOS (8.3 naming). Development validation: Independent 
 
 ### Automatic title playback (v0.9.3)
 The foreground menu calls the title sequencer on every pass. Changing 25/30 Hz during playback restarts the title at the selected clock. After natural completion the live session is closed, preventing the firmware's inactivity timeout while waiting in the menu. Entering gameplay or demo during playback reuses the existing session after note cleanup. No file transfer or disk read is required. The title MIDI file and game AI are unchanged. CMD/MAP rebuilt with baseline-matching encoder; physical timing and the updated mock suite are not yet verified.
+
+## References and acknowledgements
+
+- Tim Walter (TechPrototyper) — [TRS-80 Space Invaders](https://github.com/TechPrototyper/trs80-space-invaders), inspiration for this new implementation.
+- [TRS-80 Model III EMT-10 Invaders](https://github.com/royedmund/TRS-80-Model-III-EMT-10-Invaders) — earlier Star Siege implementation.
+- [TRS-80 Model III Simple MIDI Out](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out) — shared Pico 2 hardware, firmware and MIDI protocol.
+- [TRS-80 Model III MIDI Invaders](https://github.com/royedmund/TRS-80-Model-III-MIDI-Invaders) — current General MIDI edition.
