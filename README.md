@@ -1,4 +1,4 @@
-# TRS-80 Model III EMT-10 Invaders — Star Siege
+# TRS-80 Model III MIDI Invaders — Star Siege
 
 Original Z80 Space Invaders-style game for Model III, 48 KB, LDOS 5.3.1. Cassette laser/explosion effects plus Yamaha EMT-10 music (native voice selection, bass split as appropriate). Title composition, adaptive soundtrack, attract mode, graphics and gameplay retained.
 
