@@ -14,4 +14,4 @@ python make_intro.py
 python embed_intro.py
 python build.py
 ```
-Import INVADERS.CMD into LDOS (8.3 naming). Development validation: assembly and emulator/hardware testing must be completed before treating this as a release. Historical cassette tests and older transport assertions are not applicable to GM audio. MIT licence.
+Import INVADERS.CMD into LDOS (8.3 naming). Development validation: Independent two-pass encoder reproduced the previous main CMD byte-for-byte, assembled the new source and emitted the new CMD/MAP. Native Python build and emulator/hardware testing remain pending. Historical cassette tests and older transport assertions are not applicable to GM audio. MIT licence.
