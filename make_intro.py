@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Original eight-second EMT-10 intro, no external dependencies."""
+"""Original eight-second GM intro, no external dependencies."""
 from pathlib import Path
 import struct
 
@@ -15,7 +15,7 @@ def vlq(n):
 
 def make():
     events = [(0, 0, bytes.fromhex('ff510307a120')),
-              (0, 1, bytes([192, 55]))]  # Upright Bass + Brass
+              (0, 1, bytes([192, 62]))]  # Synth Brass 1 (zero-based)
     def note(t, n, vel, duration):
         events.append((t, 3, bytes([144, n, vel])))
         events.append((t+duration, 0, bytes([128, n, 0])))
