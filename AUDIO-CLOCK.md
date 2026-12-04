@@ -1,3 +1,2 @@
-# Gameplay audio clock
-
-25/30 Hz LDOS TIMER$ (4288h) advances the original adaptive soundtrack independently of frame updates. A bounded 18-byte queue emits raw channel messages over the shared 19200-baud Pico 2 live session. There are no timed transport tokens. Title and game retain separate scheduling and cassette effects. New builds need UART and audio regression testing. See [README](README.md).
+# General MIDI audio clock
+25/30 Hz LDOS TIMER$ (4288h) drives the four-channel adaptive ostinato and independent effect sequencer. Game frames and logical music time remain separate. A 64-byte linear queue sends complete channel messages through 19200 baud RS-232; no cassette output. Effects share a priority lane, UFO has its own modulation voice. Effect scripts use 30 Hz ticks (slightly longer at 25 Hz). The existing v0.4 live protocol remains unchanged; physical validation pending.
