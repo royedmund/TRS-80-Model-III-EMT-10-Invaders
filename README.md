@@ -1,7 +1,6 @@
 # TRS-80 Model III MIDI Invaders — Star Siege
 
-Original Z80 Space Invaders-style game for Model III, 48 KB, LDOS 5.3.1. Cassette laser/explosion effects plus Yamaha EMT-10 music (native voice selection, bass split as appropriate). Title composition, adaptive soundtrack, attract mode, graphics and gameplay retained.
-
+Z80 Space Invaders-style game for Model III, 48 KB, LDOS 5.3.1. 
 ## Shared MIDI interface
 
 Use [central Pico 2 hardware](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out/tree/main/Pico2/OTG) and [v0.4 live protocol](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out/blob/main/INTERFACE.md), Visual firmware at 19200 baud 8N1. The game opens live MIDI with 58h, sends channel messages and closes with F4h. No alternate transport is maintained. The timer choice is 2=25 Hz or 3=30 Hz; it is not a firmware selection.
