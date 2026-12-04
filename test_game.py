@@ -159,15 +159,15 @@ if __name__=='__main__':
    assert c.seen_game and c.fired and c.moved,(mode,clock,action,c.seen_game,c.fired,c.moved)
    assert any(p==255 and v==1 for p,v in c.ports),'no cassette pulses'
   if mode=='midi' and ready:
-   assert raw.startswith(bytes.fromhex('58 B04000 B04200 B04300 B07B00 C037'))
+   assert raw.startswith(bytes.fromhex('58 B04000 B04200 B04300 B07B00 C03E'))
    if action=='full':
     assert raw.startswith(expected_intro(clock)),(clock,raw.hex())
     assert c.game_tick-c.intro_tick in ((200,201,202,203) if clock=='2' else (240,241,242,243)),(clock,c.game_tick,c.intro_tick)
    if action in ('full','skip'):
-    assert raw[c.game_uart:].startswith(bytes.fromhex('B04000 B04200 B04300 B07B00 C047'))
-    assert bytes.fromhex('902450 904344') in raw[c.game_uart:]
+    assert raw[c.game_uart:].startswith(bytes.fromhex('B04000 B14000 B07B00 B17B00 C026 C13E'))
+    assert bytes.fromhex('902450 914344') in raw[c.game_uart:]
    if action=='mute':assert len(raw)==c.game_uart
-   assert raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
+   assert raw.endswith(bytes.fromhex('B04000 B14000 B07B00 B17B00 F4') if action in ('full','skip') else bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
   else:assert not raw
   print(f'PASS {mode} clock={clock} UART={ready} intro={action}: {len(raw)} UART bytes; gameplay={c.seen_game}; score={c.max_score}; intro ticks={None if c.game_tick is None or c.intro_tick is None else c.game_tick-c.intro_tick}')
 
