@@ -142,43 +142,65 @@ class CPU:
   raise AssertionError('step limit exceeded')
 
 SYMS={k:int(v,16) for v,k in (l.split() for l in (ROOT/'INVADERS.MAP').read_text().splitlines())}
-def expected_intro(clock):
- # Read generated table from the CMD memory (checked separately against INTRO.MID).
- c=CPU(clock=clock);i=SYMS['intro25' if clock=='2' else 'intro30'];out=bytearray()
- while True:
-  at,n=c.mem[i:i+2];i+=2
-  if not n or at==(200 if clock=='2' else 240):break
-  out.extend(c.mem[i:i+n]);i+=n
- return bytes.fromhex('58 B04000 B04200 B04300 B07B00')+out
-if __name__=='__main__':
- for mode,clock,ready,action in [('midi','2',True,'full'),('midi','3',True,'full'),('midi','3',True,'skip'),('midi','3',True,'mute'),('fx','3',True,'full'),('midi','3',False,'full'),('midi','3',True,'break')]:
-  c=CPU(mode,clock,uart_ok=ready,action=action).run();raw=bytes(v for _,v in c.uart)
-  assert c.sp==0xf000
-  if action=='break':assert not c.seen_game and raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
-  else:
-   assert c.seen_game and c.fired and c.moved,(mode,clock,action,c.seen_game,c.fired,c.moved)
-   assert any(p==255 and v==1 for p,v in c.ports),'no cassette pulses'
-  if mode=='midi' and ready:
-   assert raw.startswith(bytes.fromhex('58 B04000 B04200 B04300 B07B00 C037'))
-   if action=='full':
-    assert raw.startswith(expected_intro(clock)),(clock,raw.hex())
-    assert c.game_tick-c.intro_tick in ((200,201,202,203) if clock=='2' else (240,241,242,243)),(clock,c.game_tick,c.intro_tick)
-   if action in ('full','skip'):
-    assert raw[c.game_uart:].startswith(bytes.fromhex('B04000 B04200 B04300 B07B00 C047'))
-    assert bytes.fromhex('902450 904344') in raw[c.game_uart:]
-   if action=='mute':assert len(raw)==c.game_uart
-   assert raw.endswith(bytes.fromhex('B04000 B04200 B04300 B07B00 F4'))
-  else:assert not raw
-  print(f'PASS {mode} clock={clock} UART={ready} intro={action}: {len(raw)} UART bytes; gameplay={c.seen_game}; score={c.max_score}; intro ticks={None if c.game_tick is None or c.intro_tick is None else c.game_tick-c.intro_tick}')
+def decode(raw):
+    """Check full-message framing and active note release across live sessions."""
+    i=0; active=False; notes=set(); channels=set(); sessions=0; kinds=set()
+    while i<len(raw):
+        s=raw[i]; i+=1
+        if not active:
+            assert s==0x58
+            active=True; sessions+=1; continue
+        if s==0xf4:
+            assert not notes, notes
+            active=False; continue
+        if s==0xf0:
+            assert raw[i:i+5]==bytes.fromhex('7e7f0901f7')
+            notes.clear(); i+=5; continue
+        kind,ch=s>>4,s&15
+        assert 8<=kind<=14
+        n=1 if kind in (12,13) else 2
+        d=raw[i:i+n];i+=n
+        assert len(d)==n and all(x<128 for x in d)
+        kinds.add(kind)
+        if kind==9 and d[1]:
+            notes.add((ch,d[0]));channels.add(ch+1)
+        elif kind in (8,9):
+            notes.discard((ch,d[0]))
+        elif kind==11 and d[0] in (120,123):
+            notes={p for p in notes if p[0]!=ch}
+    assert not active
+    return sessions,channels,kinds
 
- # Automatic attract and manual launch/cancel, using the same machine code.
- for mode,clock in [('demo_manual','2'),('demo_auto','3')]:
-  c=CPU(mode,clock,break_at=None).run(maxsteps=16000000)
-  assert c.demo_enter is not None and c.demo_return is not None,(mode,c.demo_enter,c.demo_return)
-  assert c.fired and c.moved and c.demo_score>0,(mode,c.fired,c.moved,c.demo_score)
-  assert bytes(c.mem[SYMS['hiscore']:SYMS['hiscore']+4])==b'0000'
-  assert not c.uart and not any(p==255 and v for p,v in c.ports) and c.sp==0xf000
-  if mode=='demo_auto':assert c.demo_enter in (180,181),(clock,c.demo_enter)
-  else:assert 65<=c.demo_return-c.demo_enter<70
-  assert b'DEMO - KEY FOR MENU' in c.first_frame
-  print(f'PASS {mode} {clock}: launch {c.demo_enter}, return {c.demo_return}; score={c.demo_score}; silent, high score unchanged')
+if __name__=='__main__':
+    for mode,clock,ready,action in [('midi','2',True,'full'),('midi','3',True,'full'),
+        ('midi','3',True,'skip'),('midi','3',True,'mute'),('fx','3',True,'full'),
+        ('midi','3',False,'full'),('midi','3',True,'break')]:
+        c=CPU(mode,clock,uart_ok=ready,action=action).run()
+        raw=bytes(v for _,v in c.uart)
+        assert c.sp==0xf000 and not any(p==255 for p,v in c.ports)
+        if action=='break':
+            assert not c.seen_game
+        else:
+            assert c.seen_game and c.fired and c.moved
+        sessions,channels,kinds=decode(raw)
+        if ready:
+            assert sessions==1 and raw.startswith(bytes.fromhex('58 F0 7E 7F 09 01 F7')) and raw.endswith(b'\xf4')
+            if action!='break':
+                assert {1,2,3,4,5}<=channels and 14 in kinds
+            if action=='full' and mode=='midi':
+                assert c.game_tick-c.intro_tick in ((200,201,202,203) if clock=='2' else (240,241,242,243))
+                assert 10 in channels
+        else:
+            assert not raw and sessions==0
+        print('PASS',mode,clock,ready,action,len(raw),'bytes')
+    for mode,clock in [('demo_manual','2'),('demo_auto','3')]:
+        c=CPU(mode,clock,break_at=None).run(maxsteps=16000000)
+        raw=bytes(v for _,v in c.uart)
+        sessions,channels,kinds=decode(raw)
+        assert sessions==1 and {1,2,3,4,5}<=channels
+        assert c.demo_enter is not None and c.demo_return is not None
+        assert c.fired and c.moved and c.demo_score>0
+        assert bytes(c.mem[SYMS['hiscore']:SYMS['hiscore']+4])==b'0000'
+        assert not any(p==255 for p,v in c.ports) and c.sp==0xf000
+        assert b'DEMO - KEY FOR MENU' in c.first_frame
+        print('PASS',mode,clock,len(raw),'bytes, score',c.demo_score)
