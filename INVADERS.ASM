@@ -1,5 +1,5 @@
 ; ============================================================================
-; STAR SIEGE v0.9 - General MIDI 1 - TRS-80 Model III
+; STAR SIEGE v0.9.1 - General MIDI 1 - TRS-80 Model III
 ; Original recreation inspired by Space Intruders (1980), not a port of its code.
 ; Original Space Invaders-style game. MIT licence - see LICENSE.
 ; ============================================================================
@@ -256,15 +256,13 @@ score_reset:
 ; ATTRACT MODE: reuse normal game rules; only input and audio differ.
 ; SPACE starts manually, idle timer also starts it. Release the triggering
 ; key before accepting a cancellation. No score can change the high score.
-; A deterministic AI patrols gaps between bunkers and fires on arrival.
+; AI intercepts the mystery ship, then targets the nearest alien in the lowest live row.
 ; 500/600 observed updates (~20 seconds, longer if frames are missed).
 ; =====================================================================
 demo_start:
     ld a,1
     ld (demo),a
     ld (demogate),a
-    xor a
-    ld (demoindex),a
     ld hl,500
     ld a,(musicrate)
     cp 5
@@ -295,7 +293,7 @@ demo_cancel_ready:
     or a
     ret
 
-; Leave attract mode without a game-over screen. Wait for cancellation
+; Return from gameplay, attract or game-over to menu. Wait for cancellation
 ; keys to be released, then redraw menu. BREAK works even while held.
 demo_end:
     call midi_stop
@@ -310,17 +308,131 @@ demo_release:
     jp nz,demo_release
     jp menu
 
-; Return synthetic keyboard bits in A. Aim at four unobstructed lanes.
-; At a target stay until the laser has completed, then advance the lane.
-; The existing player routine provides movement, fire latch and collision.
+; Return synthetic keyboard bits: UFO first, lowest live row second.
+; A laser takes 13 updates from launch to row 1; the UFO moves right
+; one cell per update. Lead its future four-cell hitbox, not its current X.
+; Player left edge = shot column - 1. No intercept once UFO will despawn.
 demo_keys:
-    ld a,(demoindex)
-    and 3
+    ld a,(ufox)
+    or a
+    jp z,demo_aliens
+    cp 48
+    jp nc,demo_ufo_late
+    add a,12
+    ld c,a
+    ld b,4
+    jp demo_aim_range
+demo_ufo_late:
+    ; No new shot can reach the ship before it leaves the screen.
+    jp demo_no_key
+
+; Scan the 35 live flags from bottom row to top, seven columns per row.
+; Within the first nonempty row choose minimum horizontal distance.
+; Equal distance uses the leftmost alien for deterministic behaviour.
+demo_aliens:
+    ld hl,aliens+28
+    ld a,5
+    ld (demo_rows),a
+demo_scan_row:
+    ld a,(px)
+    ld d,a
+    ld e,255
+    ld a,(ax)
+    ld c,a
+    ld b,7
+demo_scan_col:
+    ld a,(hl)
+    or a
+    jp z,demo_scan_next
+    ld a,c
+    sub d
+    jp nc,demo_dist
+    ld a,d
+    sub c
+demo_dist:
+    cp e
+    jp nc,demo_scan_next
     ld e,a
-    ld d,0
-    ld hl,demo_lanes
+    ld a,c
+    ld (demo_target),a
+demo_scan_next:
+    inc hl
+    ld a,c
+    add a,7
+    ld c,a
+    djnz demo_scan_col
+    ld a,e
+    cp 255
+    jp nz,demo_alien_found
+    ld de,65522
     add hl,de
-    ld b,(hl)
+    push hl
+    ld hl,demo_rows
+    dec (hl)
+    pop hl
+    jp z,demo_no_key
+    jp demo_scan_row
+demo_alien_found:
+    ld a,(demo_target)
+    dec a
+    ld c,a
+    ld b,3
+
+; Choose a firing lane within the selected target's hitbox. Prefer a
+; clear path through both bunker rows; if all are blocked, fire through
+; the nearest destructible bunker. Score = distance + 64 if blocked.
+demo_aim_range:
+    ld a,(px)
+    ld d,a
+    ld e,255
+demo_aim_loop:
+    ld a,c
+    or a
+    jp z,demo_aim_next
+    cp 62
+    jp nc,demo_aim_next
+    sub d
+    jp nc,demo_aim_dist
+    ld a,d
+    sub c
+demo_aim_dist:
+    push bc
+    push de
+    ld b,a
+    ld e,c
+    inc e
+    ld d,0
+    ld hl,shield
+    add hl,de
+    ld a,(hl)
+    cp 32
+    jp nz,demo_aim_blocked
+    ld hl,shield+64
+    add hl,de
+    ld a,(hl)
+    cp 32
+    jp z,demo_aim_score
+demo_aim_blocked:
+    ld a,b
+    add a,64
+    ld b,a
+demo_aim_score:
+    ld a,b
+    pop de
+    pop bc
+    cp e
+    jp nc,demo_aim_next
+    ld e,a
+    ld a,c
+    ld (demo_target),a
+demo_aim_next:
+    inc c
+    djnz demo_aim_loop
+    ld a,e
+    cp 255
+    jp z,demo_no_key
+    ld a,(demo_target)
+    ld b,a
     ld a,(px)
     cp b
     jp c,demo_right
@@ -331,9 +443,6 @@ demo_keys:
     ld a,(fireheld)
     or a
     jp nz,demo_no_key
-    ld a,(demoindex)
-    inc a
-    ld (demoindex),a
     ld a,128
     ret
 demo_no_key:
@@ -551,6 +660,8 @@ frame_wait:
     ld a,(0x3840)
     bit 2,a
     jp nz,quit
+    bit 1,a
+    jp nz,demo_end
     ld a,(demo)
     or a
     jp z,frame_clock
@@ -1853,10 +1964,11 @@ again_keys:
     ld a,(0x3840)
     bit 2,a
     jp nz,quit
+    bit 1,a
+    jp nz,demo_end
     bit 0,a
     jp z,again
-    call midi_stop
-    jp menu
+    jp demo_end
 
 ; Attempt MIDI cleanup, clear physical video
 ; RAM, restore caller SP, jump to LDOS 402D. Does not restore the previous
@@ -1883,18 +1995,17 @@ pointsmsg: db "25 / 20 / 10   MYSTERY 500",0
 help1: db "LEFT / RIGHT = MOVE   SPACE = FIRE",0
 help2: db "2/3 SELECT LDOS 25/30HZ",0
 help3: db "ENTER = INTRO   CLEAR = SKIP INTRO",0
-help4: db "BREAK = QUIT   DESTROY THE INVADERS",0
+help4: db "IN GAME: CLEAR = MENU  BREAK = QUIT",0
 demomsg: db "SPACE = DEMO / AUTO AFTER 6 SEC",0
 demohud: db "DEMO - KEY FOR MENU",0
 ; 19 characters plus terminator each; show_audio_mode relies on stride 20.
 raw25msg: db "GM   25HZ          ",0
 raw30msg: db "GM   30HZ          ",0
-demo_lanes: db 13,29,45,59
 intromsg: db "INTRO: SPACE / CLEAR = SKIP",0
 hud: db "SCORE:0000  HI:0000  LIVES:0  WAVE:0",0
 overmsg: db "G A M E   O V E R",0
 scoremsg: db "FINAL SCORE:",0
-againmsg: db "ENTER = MENU       BREAK = EXIT",0
+againmsg: db "ENTER / CLEAR = MENU   BREAK = EXIT",0
 ; Original ostinato, now voiced independently on GM channels 1-4.
 ; Original six-pixel-wide, three-pixel-high sprite artwork.
 row_offsets: db 0,1,3,5,6
@@ -2143,7 +2254,8 @@ introlimit: db 0                ; 200/240 tick deadline.
 menutick: db 0                 ; Menu idle timer origin.
 demo: db 0                     ; 1 = automatic attract game.
 demogate: db 0                 ; Ignore launch key until release.
-demoindex: db 0                ; Next patrol lane index.
+demo_rows: db 0                ; Remaining rows during AI scan.
+demo_target: db 0              ; Chosen target / cannon left edge.
 demoticks: dw 0                ; Remaining observed game updates.
 savedsp: dw 0                   ; Original LDOS stack pointer.
 midi: db 0                      ; 0=audio unavailable, 1=MIDI enabled.

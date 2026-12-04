@@ -1,4 +1,4 @@
-# Star Siege v0.9 GM — Z80 developer guide
+# Star Siege v0.9.1 GM — Z80 developer guide
 
 This edition recreates the classic 35-alien formation using the existing documented Star Siege engine. `INVADERS.ASM` is newly developed code; the original disassembly is a separate private reference.
 
@@ -20,7 +20,7 @@ The source header contains the memory map, hardware ports, calling convention an
 
 ## Attract mode
 
-`menu_timer_reset` snapshots the low byte of TIMER$. `menu_idle` uses unsigned subtraction so a single wrap is harmless; thresholds are 150/180 ticks for 25/30 Hz. `demo_start` opens a GM live session, resets the lane index and initializes 500/600 observed updates. `demo_keys` returns synthetic keyboard bits; the normal player routine handles movement and firing. The patrol visits columns 13, 29, 45 and 59. `demo_cancel` gates input until the launch key has been released. `demo_end` closes MIDI and clears the demo flag and waits for cancellation keys to release before redrawing the menu. `score_add` does not update high score during demo; audio uses the same GM score and effects. `demo`, `demogate`, `demoindex`, `demoticks`, `menutick` are the relevant workspace symbols. The demo uses the normal enemy movement, scoring and collision rules.
+`menu_timer_reset` snapshots the low byte of TIMER$. `menu_idle` uses unsigned subtraction so a single wrap is harmless; thresholds are 150/180 ticks for 25/30 Hz. `demo_start` opens a GM live session, resets the lane index and initializes 500/600 observed updates. `demo_keys` returns synthetic keyboard bits; the normal player routine handles movement and firing. The AI first leads the moving UFO by 13 updates; otherwise it scans live flags from the lowest row up and chooses the nearest alien in that row. Within its hitbox it prefers a clear bunker lane. `demo_cancel` gates input until the launch key has been released. `demo_end` is the common CLEAR/menu return path for game and demo; it closes MIDI and clears the demo flag and waits for cancellation keys to release before redrawing the menu. `score_add` does not update high score during demo; audio uses the same GM score and effects. `demo`, `demogate`, `demo_rows`, `demo_target`, `demoticks`, `menutick` are the relevant workspace symbols. The demo uses the normal enemy movement, scoring and collision rules.
 
 ## Frame scheduler
 
