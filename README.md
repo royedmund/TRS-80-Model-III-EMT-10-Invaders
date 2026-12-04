@@ -1,19 +1,17 @@
-# TRS-80 Model III MIDI Invaders — Star Siege
+# Star Siege — General MIDI edition (v0.9 development)
+TRS-80 Model III, 48 KB, LDOS 5.3.1. Original Z80 gameplay and graphics; all audio now uses General MIDI 1 via the shared Pico 2 interface. No cassette pulses or EMT-10 native patches.
 
-Original Z80 Space Invaders-style game for Model III, 48 KB, LDOS 5.3.1. Cassette laser/explosion effects plus Yamaha EMT-10 music (native voice selection, bass split as appropriate). Title composition, adaptive soundtrack, attract mode, graphics and gameplay retained.
+## Hardware and controls
+Use the [central Pico 2 live interface](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out/blob/main/INTERFACE.md), PICOOTGV v0.4 live-capable firmware, 19200 baud 8N1, MAX3232, USB MIDI adapter and GM sound module (e.g. SC-55). No central firmware, MIDIPLAY or MIDITRAK changes in this revision.
+ENTER plays title then starts; CLEAR skips title and starts with GM audio; SPACE starts attract or fires; arrows move; BREAK exits. Attract starts automatically after six seconds. Select 2/3 for 25/30 Hz LDOS. If the UART fails to open, gameplay continues silently. Delivery remains unacknowledged; hardware validation pending.
 
-## Shared MIDI interface
+## Audio
+Zero-based programs: ch1 Synth Bass 1 (38), ch2 Synth Brass 1 (62), ch3 Saw Lead (81), ch4 Polysynth (90), ch5 Square Lead (80), ch6 Gunshot (127), ch7 Sci-Fi (103), ch8 Orchestra Hit (55; briefly Synth Brass 1 for wave fanfare), ch10 GM percussion. Four-voice adaptive gameplay music, expanded eight-second title, live MIDI-only attract mode, laser pitch sweep, layered damage and alien/UFO hits, UFO pitch modulation, wave fanfare, descending game-over cue. A single priority effect sequencer can preempt earlier effects; the UFO voice and music are separate. Effect delays are 30 Hz ticks and are slightly longer at 25 Hz. The game sends a GM1 reset at session start, waits four LDOS ticks, and silences used channels on exit. A 64-byte linear batch is never overwritten during gameplay; no blocking UART wait in frame processing. USB timing remains dependent on the existing firmware.
 
-Use [central Pico 2 hardware](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out/tree/main/Pico2/OTG) and [v0.4 live protocol](https://github.com/royedmund/TRS-80-Model-III-Simple-Midi-Out/blob/main/INTERFACE.md), Visual firmware at 19200 baud 8N1. The game opens live MIDI with 58h, sends channel messages and closes with F4h. No alternate transport is maintained. The timer choice is 2=25 Hz or 3=30 Hz; it is not a firmware selection.
-
-## Build and play
-
+## Build
 ```sh
+python make_intro.py
+python embed_intro.py
 python build.py
 ```
-
-Import INVADERS.CMD into LDOS. ENTER starts music/title, CLEAR starts cassette-only gameplay, SPACE starts/advances game or attract mode as indicated on the title, arrows move, BREAK exits. Select the EMT-10 receive channel 1, enable program changes and set appropriate Bass Split/voice mode. The original cassette sound output remains separate.
-
-New transport build: [INVADERS.CMD](INVADERS.CMD), 5877 bytes; assembled with equivalent two-pass Z80 encoder, 128-byte LDOS load records verified. Physical and full emulator regression tests remain pending. Historical builds, documentation and tests are available in [Git history](https://github.com/royedmund/TRS-80-Model-III-EMT-10-Invaders/tree/a44c659c0d9d3402110fa2b334335cc6508652e9). Original INTRO.MID, source, build and graphics tests retained. Run build.py before regression tests; game-harness assertions updated for the new session bytes but not executed here.
-
-MIT licensed; see LICENSE. Original musical and game work by project contributors; development assistance from ChatGPT Plus.
+Import INVADERS.CMD into LDOS (8.3 naming). Development validation: assembly and emulator/hardware testing must be completed before treating this as a release. Historical cassette tests and older transport assertions are not applicable to GM audio. MIT licence.

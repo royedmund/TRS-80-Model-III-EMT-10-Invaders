@@ -1,5 +1,5 @@
 ; ============================================================================
-; STAR SIEGE v0.8 - cassette laser and explosions - TRS-80 Model III / Yamaha EMT-10
+; STAR SIEGE v0.9 - General MIDI 1 - TRS-80 Model III
 ; Original recreation inspired by Space Intruders (1980), not a port of its code.
 ; Original Space Invaders-style game. MIT licence - see LICENSE.
 ; ============================================================================
@@ -9,7 +9,7 @@
 ;   LDOS interrupts must remain active to update TIMER$. No DI/EI or custom ISR.
 ;   Model I and TRSDOS compatibility have not been established.
 ;   MIDI is optional: shared Pico 2 v0.4 live MIDI interface, 19200 8N1 required.
-;   Cassette effects and MIDI output are separate physical audio paths.
+;   Audio is exclusively MIDI; no cassette-port writes.
 ;
 ; HARDWARE INTERFACE (addresses in hexadecimal)
 ;   3800-38FF  memory-mapped keyboard matrix (active-high key bits).
@@ -20,7 +20,7 @@
 ;   4288       low byte of LDOS TIMER$ (wraps from FF to 00).
 ;   E8/E9/EA   serial board configuration; EA read bit 6 = TX ready.
 ;   EB         UART transmit data register; write raw binary MIDI bytes.
-;   FF         cassette output; effects alternate values 1 and 0.
+;   Audio is exclusively MIDI; no cassette-port writes.
 ;
 ; MEMORY LAYOUT
 ;   See generated INVADERS.MAP for exact addresses; origin 6000H.
@@ -31,9 +31,9 @@
 ; CONTROL FLOW
 ;   start -> menu -> optional title_intro -> begin -> newwave -> frame_wait.
 ;   menu -> demo_start -> begin -> same frame loop -> demo_end -> menu.
-;   Demo is silent; synthetic key bits reuse the player routine.
+;   Audio is exclusively MIDI; no cassette-port writes.
 ;   Each observed timer change: player, shot, aliens, bomb, render/collisions,
-;   cassette effect, music scheduler, UART pump, game-over/wave checks.
+;   Audio is exclusively MIDI; no cassette-port writes.
 ;   gameover -> again -> menu; BREAK -> quit -> LDOS.
 ;   Game ticks are sampled; music separately consumes elapsed LDOS ticks.
 ;   No DOS disk I/O during play. Screen and audio share the foreground CPU.
@@ -52,13 +52,12 @@ org 0x6000
 ; 01 / ENTRY, MENU AND IDLE TIMER
 ; ==========================================================================
 ; Save the caller stack, switch to private stack, clear MIDI enable and
-; force cassette output low. No arguments from LDOS are consumed.
+; initialise audio state. No arguments from LDOS are consumed.
 start:
     ld (savedsp),sp
     ld sp,stacktop
     xor a
     ld (midi),a
-    out (0xff),a
     ld a,5                   ; Default 25 Hz until user chooses clock.
     ld (musicrate),a
 
@@ -124,7 +123,7 @@ menu_actions:
     bit 7,a
     jp nz,demo_start
     bit 1,a
-    jp nz,begin
+    jp nz,menu_skip
     bit 0,a
     jp nz,menu_music
 menu_idle:
@@ -158,37 +157,62 @@ menu_timer_reset:
     ld a,(0x4288)
     ld (menutick),a
     ret
+menu_skip:
+    call live_open
+    jp begin
 menu_music:
+    call live_open
+    ld a,(midi)
+    or a
+    jp z,begin
+    call title_intro
+    jp begin
+
+; Open the existing live protocol; bounded UART and GM reset settling.
+live_open:
     ld a,1
     ld (midi),a
     xor a
     out (0xe8),a
+    ld (qpos),a
     ld a,0xff
     out (0xe9),a
     ld a,0x6f
     out (0xea),a
-    ld a,0x58
-    ld (queue),a
-    xor a
-    ld (qpos),a
-    inc a
-    ld (qcount),a
+    ld hl,gm_open
+    ld a,7
+    call queue_copy
     call intro_flush
-    jp z,open_intro_ok
-    xor a
-    ld (midi),a
-    ld (qcount),a
-    ld (qpos),a
-    jp begin
-open_intro_ok:
-    call title_intro
+    jp nz,intro_fault
+    ld a,(0x4288)
+    ld d,a
+    ld bc,65535
+gm_wait:
+    ld a,(0x4288)
+    sub d
+    cp 4
+    jp nc,gm_ready
+    dec bc
+    ld a,b
+    or c
+    jp nz,gm_wait
+    jp live_close_fault
+gm_ready:
+    ld hl,setup_midi
+    ld a,16
+    call queue_copy
+    call intro_flush
+    ret z
+live_close_fault:
+    call live_close
+    jp intro_fault
 
 ; ==========================================================================
 ; 02 / START A NEW GAME (ALSO USED BY ATTRACT MODE)
 ; ==========================================================================
 ; Reset score to four ASCII zero digits, three lives and wave 1.
 ; Reset the software MIDI queue and melody state. If MIDI is enabled,
-; queue the 14-byte gameplay setup (pedals off, all notes off, program 71).
+; queue the GM program setup.
 ; Jump to newwave; later waves bypass this score/lives reset.
 begin:
     ld hl,score
@@ -209,6 +233,13 @@ score_reset:
     ld (musiclive),a
     ld (oldbass),a
     ld (oldupper),a
+    ld (fxactive),a
+    ld (fxwait),a
+    ld (ufoaudio),a
+    ld (ufophase),a
+    ld (ending),a
+    ld (effect),a
+    ld (musicwait),a
     ld a,1
     ld (musicwait),a
     ld a,(midi)
@@ -216,12 +247,9 @@ score_reset:
     jp z,newwave
     ld a,(0x4288)
     ld (musicclock),a
-    ld de,queue
     ld hl,setup_midi
-    ld bc,14
-    ldir
-    ld a,14
-    ld (qcount),a
+    ld a,16
+    call queue_copy
     jp newwave
 
 ; =====================================================================
@@ -236,7 +264,6 @@ demo_start:
     ld (demo),a
     ld (demogate),a
     xor a
-    ld (midi),a
     ld (demoindex),a
     ld hl,500
     ld a,(musicrate)
@@ -245,6 +272,7 @@ demo_start:
     ld hl,600
 demo_duration:
     ld (demoticks),hl
+    call live_open
     jp begin
 
 ; Input A from keyboard matrix. Return NZ on a cancellation; Z otherwise.
@@ -270,10 +298,10 @@ demo_cancel_ready:
 ; Leave attract mode without a game-over screen. Wait for cancellation
 ; keys to be released, then redraw menu. BREAK works even while held.
 demo_end:
+    call midi_stop
     xor a
     ld (demo),a
     ld (midi),a
-    out (0xff),a
 demo_release:
     ld a,(0x3840)
     bit 2,a
@@ -324,9 +352,9 @@ demo_left:
 ; 03 / EMBEDDED TITLE MUSIC
 ; ==========================================================================
 ; Entry: MIDI enabled, UART already configured, menu visible.
-; Draw the intro status line and enqueue 12 bytes of controller reset.
+; Draw the intro status line and use the GM programs established at live_open.
 ; Select a generated absolute-tick table and duration: 200 or 240 ticks.
-; Returns to begin on completion, skip or mute; BREAK exits directly.
+; Returns to begin on completion, skip; BREAK exits directly.
 ; Clobbers AF/BC/DE/HL; updates intro state and queue. No file access.
 title_intro:
     ld hl,intromsg
@@ -338,12 +366,7 @@ title_intro:
     ld (qpos),a
     ld (oldbass),a
     ld (oldupper),a
-    ld hl,intro_setup
-    ld de,queue
-    ld bc,12
-    ldir
-    ld a,12
-    ld (qcount),a
+    ; GM program setup was sent by live_open.
     ld hl,intro25
     ld b,200
     ld a,(musicrate)
@@ -371,7 +394,7 @@ intro_loop:
     bit 2,a
     jp nz,intro_break
     bit 1,a
-    jp nz,intro_mute
+    jp nz,intro_finish
     bit 7,a
     jp nz,intro_finish
     ld a,(0x4288)
@@ -405,14 +428,7 @@ intro_loop:
     ld (introptr),hl
     jp intro_loop
 
-; Drain pending bytes and release notes before disabling MIDI for this
-; round. SPACE instead retains MIDI; BREAK cleans up then exits.
-intro_mute:
-    call intro_cleanup
-    call live_close
-    xor a
-    ld (midi),a
-    ret
+; Drain pending bytes and release notes on skip or exit.
 intro_break:
     call intro_cleanup
     call live_close
@@ -422,44 +438,13 @@ intro_break:
 intro_finish:
     call intro_cleanup
     ret
-; On skip or timeout, drain queued bytes before sending explicit note-offs
-; for every pitch used in the introduction. A stalled UART disables MIDI
-; for this round instead of abandoning a partial MIDI message and continuing.
-
-; Drain outstanding messages before enqueueing individual note-offs.
-; This avoids splicing a new status byte into a partially sent message.
-; intro_pitches lists every pitch used, followed by zero. Cleanup also
-; resets pedals and sends CC123. On timeout, discard queue and disable MIDI.
-; Delivery cannot be guaranteed if hardware is disconnected.
+; Release all used GM channels before changing score or exiting.
 intro_cleanup:
     call intro_flush
     jp nz,intro_fault
-    ld hl,intro_pitches
-    ld (introptr),hl
-intro_off_loop:
-    ld hl,(introptr)
-    ld a,(hl)
-    or a
-    jp z,intro_cc
-    inc hl
-    ld (introptr),hl
-    ld (queue+1),a
-    ld a,128
-    ld (queue),a
-    xor a
-    ld (queue+2),a
-    ld a,3
-    ld (qcount),a
-    call intro_flush
-    jp nz,intro_fault
-    jp intro_off_loop
-intro_cc:
-    ld hl,intro_setup
-    ld de,queue
-    ld bc,12
-    ldir
-    ld a,12
-    ld (qcount),a
+    ld hl,cleanup_midi
+    ld a,54
+    call queue_copy
     call intro_flush
     ret z
 intro_fault:
@@ -543,6 +528,8 @@ shield_clear:
     ld hl,shield+53
     call make_shield
     call render
+    ld a,5
+    ld (effect),a
     ld a,(musiclive)
     or a
     jp nz,wave_clock_ready
@@ -1469,95 +1456,134 @@ hi_replace:
     ret
 
 ; ==========================================================================
-; 10 / CASSETTE SOUND EFFECTS
+; 10 / NON-BLOCKING GM SOUND EFFECTS
 ; ==========================================================================
-; Effect IDs: 1=laser, 2=alien explosion, 3=player damage, 4=UFO explosion.
-; Later events in one frame can replace earlier ones (existing policy).
-; One-bit output FFH: asymmetric high/low delay pairs create complex
-; timbre without a DAC. A zero high delay terminates each finite table.
-; Laser sweeps down into a low tail; explosion widths vary irregularly
-; to produce a noise-like crackle and rumble. No random generator needed.
-; Every four pulses service the music clock/UART while output is low.
-; HL is saved; AF/BC/DE are volatile. Delays are blocking but bounded,
-; interrupts stay enabled and the output always ends low.
 effect_play:
-    ld a,(demo)
-    or a
-    jp z,effect_normal
-    xor a
-    ld (effect),a
+    ; All effects are serviced by the independent timer below.
     ret
-effect_normal:
+
+; Pending effects: 1 laser, 2 alien, 3 damage, 4 UFO hit, 5 wave, 6 ending.
+; A new event may replace an active one only at equal/higher priority.
+; Each script record = delay in LDOS ticks, byte count, complete messages.
+; Delay values are in 30 Hz ticks (25 Hz playback is slightly slower).
+fx_service:
     ld a,(effect)
     or a
-    ret z
+    jp z,fx_continue
     ld b,a
+    ld a,(fxactive)
+    cp 5
+    jp z,fx_accept
+    cp b
+    jp c,fx_accept
+    jp z,fx_accept
     xor a
     ld (effect),a
+    jp fx_continue
+fx_accept:
     ld a,b
-    ld hl,fx_laser_data
-    cp 1
-    jp z,fx_start
-    ld hl,fx_alien_data
-    cp 2
-    jp z,fx_start
-    ld hl,fx_ufo_data
-    cp 4
-    jp z,fx_start
-    ld hl,fx_damage_data
-fx_start:
-    ld c,4
-fx_pulse:
-    ld b,(hl)
+    ld (fxactive),a
+    dec a
+    add a,a
+    ld e,a
+    ld d,0
+    ld hl,fx_table
+    add hl,de
+    ld e,(hl)
     inc hl
-    ld a,b
+    ld d,(hl)
+    ld (fxptr),de
+    xor a
+    ld (effect),a
+    ld (fxwait),a
+    ; Clear only effect channels, not music or the separate UFO voice.
+    ld hl,fx_clear
+    ld a,17
+    jp queue_copy
+fx_continue:
+    ld a,(fxactive)
     or a
     ret z
-    ld a,1
-    out (0xff),a
-fx_high:
-    djnz fx_high
-    xor a
-    out (0xff),a
-    ld b,(hl)
+    ld a,(fxwait)
+    or a
+    jp z,fx_next
+    dec a
+    ld (fxwait),a
+    ret nz
+fx_next:
+    ld hl,(fxptr)
+    ld a,(hl)
+    ld (fxwait),a
     inc hl
-fx_low:
-    djnz fx_low
-    dec c
-    jp nz,fx_pulse
+    ld a,(hl)
+    inc hl
+    or a
+    jp z,fx_done
+    ld c,a
+    ld b,0
+    push bc
     push hl
-    call music_service
+    add hl,bc
+    ld (fxptr),hl
     pop hl
-    ld c,4
-    jp fx_pulse
+    pop bc
+    ld a,c
+    jp queue_copy
+fx_done:
+    xor a
+    ld (fxactive),a
+    ret
 
-; Delay pairs are editable independently of the renderer or music.
-fx_laser_data:
-    db 7,9,9,11,12,14,15,18,19,22,24,28,30,33,36,40
-    db 43,46,51,55,60,64,71,76,28,57,36,75,46,92,58,110
-    db 0
+; UFO sound: isolated channel 7, repeating pitch modulation while visible.
+ufo_service:
+    ld a,(ufox)
+    or a
+    jp nz,ufo_sound_on
+    ld a,(ufoaudio)
+    or a
+    ret z
+    xor a
+    ld (ufoaudio),a
+    ld hl,ufo_off
+    ld a,6
+    jp queue_copy
+ufo_sound_on:
+    ld a,(ufoaudio)
+    or a
+    jp nz,ufo_mod
+    inc a
+    ld (ufoaudio),a
+    xor a
+    ld (ufophase),a
+    ld hl,ufo_on
+    ld a,6
+    jp queue_copy
+ufo_mod:
+    ld hl,ufophase
+    inc (hl)
+    ld a,(hl)
+    and 3
+    ret nz
+    ld a,(hl)
+    and 4
+    ld hl,ufo_bend_low
+    jp z,ufo_mod_send
+    ld hl,ufo_bend_high
+ufo_mod_send:
+    ld a,3
+    jp queue_copy
 
-fx_alien_data:
-    db 12,19,35,8,16,49,58,21,20,65,75,13,42,32,12,92
-    db 80,36,28,54,91,19,33,74,52,45,17,101,92,29,65,63
-    db 24,88,110,36,51,91,70,47,35,118,96,51,64,100,82,122
-    db 0
-
-fx_damage_data:
-    db 22,22,23,23,24,24,25,25,26,26,27,27,28,28,29,29
-    db 30,30,31,31,32,32,33,33,34,34,35,35,36,36,37,37
-    db 38,38,39,39
-    db 0
-
-fx_ufo_data:
-    db 8,13,15,29,49,11,21,70,84,18,31,97,65,41,17,113
-    db 102,23,48,81,29,125,116,39,80,59,34,140,135,48,57,106
-    db 92,77,45,148,130,55,72,117,104,66,53,157,144,74,86,134
-    db 117,84,68,169,153,91,102,161
-    db 0
+; Queue producer: only when empty; A=length (1..64), HL=source.
+queue_copy:
+    ld c,a
+    ld b,0
+    ld de,queue
+    ldir
+    ld (qcount),a
+    ret
 
 ; MIDI queue: send only if transmitter ready; never wait in gameplay.
-; 12 MIDI bytes per beat.
+; 24 MIDI bytes per beat.
 
 ; ==========================================================================
 ; 11 / NON-BLOCKING RS-232 MIDI QUEUE
@@ -1565,8 +1591,7 @@ fx_ufo_data:
 ; If qcount=0, return immediately. Otherwise poll EA bit 6 once; if not
 ; ready, return without changing state. Send queue[qpos] to EB, increment
 ; qpos and decrement qcount. Reset qpos to zero after the final byte.
-; This is a single pending batch, not a circular FIFO. Producers must wait
-; for qcount=0; queue capacity 18 bytes. Clobbers AF/DE/HL, preserves BC.
+; Single pending batch; producers require qcount=0; capacity 64 bytes. Clobbers AF/DE/HL, preserves BC.
 ; No parsing, ASCII conversion or line endings: full binary MIDI status
 ; bytes are transmitted. The external bridge handles MIDI baud conversion.
 midi_pump:
@@ -1617,19 +1642,29 @@ music_tick:
     ; Unsigned byte wrap is intentional (service must occur within 256 ticks).
     ld hl,musicclock
     inc (hl)
+    call fx_service
+    ld a,(qcount)
+    or a
+    jp nz,music_count
+    call ufo_service
+music_count:
+    ld a,(ending)
+    or a
+    ret nz
     ld a,(musicwait)
+    or a
+    jp z,music_ready
     dec a
     ld (musicwait),a
-    jp z,music_due
-    ret
+    ret nz
+music_ready:
+    ld a,(qcount)
+    or a
+    ret nz
+    jp music_due
 
-; Read one bass and one upper pitch from parallel 16-entry tables.
-; Queue 80 oldbass 00, 80 oldupper 00, 90 bass 50, 90 upper 44 (hex).
-; Both voices are channel 1: EMT-10 Bass Split routes notes by pitch.
-; Initial old pitches are zero (harmless note-offs at first beat). Advance
-; index modulo 16, record new pitches, publish qcount last.
-; Recalculate the interval at each note pair from formation depth.
-; musicrate remains the clock selector, not the adaptive tempo.
+; Four independent GM channels; pitch pairs retain the original motif.
+; Publish complete 24-byte batch only after all bytes are written.
 music_due:
     call music_interval
     ld (musicwait),a
@@ -1650,9 +1685,26 @@ music_due:
     inc hl
     ld (hl),0
     inc hl
-    ld (hl),128
+    ld (hl),129
     inc hl
     ld a,(oldupper)
+    ld (hl),a
+    inc hl
+    ld (hl),0
+    inc hl
+    ld (hl),130
+    inc hl
+    ld a,(oldbass)
+    add a,12
+    ld (hl),a
+    inc hl
+    ld (hl),0
+    inc hl
+    ld (hl),131
+    inc hl
+    ld a,(oldupper)
+    sub 12
+    and 127
     ld (hl),a
     inc hl
     ld (hl),0
@@ -1663,11 +1715,27 @@ music_due:
     inc hl
     ld (hl),80
     inc hl
-    ld (hl),144
+    ld (hl),145
     inc hl
     ld (hl),c
     inc hl
     ld (hl),68
+    inc hl
+    ld (hl),146
+    inc hl
+    ld a,b
+    add a,12
+    ld (hl),a
+    inc hl
+    ld (hl),48
+    inc hl
+    ld (hl),147
+    inc hl
+    ld a,c
+    sub 12
+    ld (hl),a
+    inc hl
+    ld (hl),45
     ld a,b
     ld (oldbass),a
     ld a,c
@@ -1676,7 +1744,7 @@ music_due:
     inc a
     and 15
     ld (musicindex),a
-    ld a,12
+    ld a,24
     ld (qcount),a
     ret
 ; Adaptive soundtrack: ay=2 starts a wave; ay=6 is the last playable
@@ -1713,52 +1781,17 @@ tempo_lookup:
 ; ==========================================================================
 ; 12 / AUDIO CLEANUP AND EXIT
 ; ==========================================================================
-; If enabled, drain current batch (up to 8192 attempts). If it cannot
-; drain, return without splicing a new message. Otherwise queue explicit
-; last bass/upper note-offs and four controller resets; bounded drain.
-; No UART fault can trap the game here, but note delivery is not assured.
-; Does not restore the prior serial configuration or disable MIDI itself.
+; Bounded drain, pedal release and All Sound Off on all used channels.
 midi_stop:
     ld a,(midi)
     or a
     ret z
-    ld bc,8192
-flush_loop:
-    push bc
-    call midi_pump
-    pop bc
-    ld a,(qcount)
-    or a
-    jp z,flush_done
-    dec bc
-    ld a,b
-    or c
-    jp nz,flush_loop
-    jp live_close
-flush_done:
-stop_cleanup:
+    call intro_flush
+    jp nz,live_close
     ld hl,cleanup_midi
-    ld de,queue
-    ld bc,18
-    ldir
-    ld a,(oldbass)
-    ld (queue+1),a
-    ld a,(oldupper)
-    ld (queue+4),a
-    ld a,18
-    ld (qcount),a
-    ld bc,8192
-stop_loop:
-    push bc
-    call midi_pump
-    pop bc
-    ld a,(qcount)
-    or a
-    jp z,live_close
-    dec bc
-    ld a,b
-    or c
-    jp nz,stop_loop
+    ld a,54
+    call queue_copy
+    call intro_flush
 live_close:
     xor a
     ld (qpos),a
@@ -1768,15 +1801,26 @@ live_close:
     ld (qcount),a
     jp intro_flush
 
-; Stop music, clear enable, draw final score and menu prompt. No game-over
-; music yet. ENTER returns to the title, BREAK exits; no disk score saving.
+; Stop music, display score, and play the descending GM game-over cue. ENTER returns to the title, BREAK exits; no disk score saving.
 gameover:
     ld a,(demo)
     or a
     jp nz,demo_end
-    call midi_stop
+    ld a,(midi)
+    or a
+    jp z,over_screen
+    call intro_cleanup
+    ld a,1
+    ld (ending),a
     xor a
-    ld (midi),a
+    ld (ufox),a
+    ld (ufoaudio),a
+    ld (fxactive),a
+    ld a,6
+    ld (effect),a
+    ld a,(0x4288)
+    ld (musicclock),a
+over_screen:
     call blank
     ld hl,overmsg
     ld de,screen+339
@@ -1793,20 +1837,33 @@ gameover:
     call text
     call present
 again:
+    call music_service
+    ld a,(effect)
+    ld b,a
+    ld a,(fxactive)
+    or b
+    jp nz,again_keys
+    ld a,(qcount)
+    or a
+    jp nz,again_keys
+    call midi_stop
+    xor a
+    ld (midi),a
+again_keys:
     ld a,(0x3840)
     bit 2,a
     jp nz,quit
     bit 0,a
     jp z,again
+    call midi_stop
     jp menu
 
-; Attempt MIDI cleanup, force cassette output low, clear physical video
+; Attempt MIDI cleanup, clear physical video
 ; RAM, restore caller SP, jump to LDOS 402D. Does not restore the previous
 ; screen contents or UART configuration.
 quit:
     call midi_stop
     xor a
-    out (0xff),a
     ld hl,0x3c00
     ld (hl),32
     ld de,0x3c01
@@ -1825,26 +1882,20 @@ title: db "S T A R   S I E G E",0
 pointsmsg: db "25 / 20 / 10   MYSTERY 500",0
 help1: db "LEFT / RIGHT = MOVE   SPACE = FIRE",0
 help2: db "2/3 SELECT LDOS 25/30HZ",0
-help3: db "ENTER = TITLE MUSIC   CLEAR = FX ONLY",0
+help3: db "ENTER = INTRO   CLEAR = SKIP INTRO",0
 help4: db "BREAK = QUIT   DESTROY THE INVADERS",0
 demomsg: db "SPACE = DEMO / AUTO AFTER 6 SEC",0
 demohud: db "DEMO - KEY FOR MENU",0
 ; 19 characters plus terminator each; show_audio_mode relies on stride 20.
-raw25msg: db "PICO 25HZ          ",0
-raw30msg: db "PICO 30HZ          ",0
+raw25msg: db "GM   25HZ          ",0
+raw30msg: db "GM   30HZ          ",0
 demo_lanes: db 13,29,45,59
-intromsg: db "INTRO: SPACE = SKIP   CLEAR = MUTE",0
+intromsg: db "INTRO: SPACE / CLEAR = SKIP",0
 hud: db "SCORE:0000  HI:0000  LIVES:0  WAVE:0",0
 overmsg: db "G A M E   O V E R",0
 scoremsg: db "FINAL SCORE:",0
 againmsg: db "ENTER = MENU       BREAK = EXIT",0
-; Original two-part ostinato; program 71 = Electric Bass + Brass.
-
-; Parallel original 16-step melodies. Bass pitches below MIDI 55; upper
-; pitches at/above 55. Native program 71 (C0 47 hex) selects Electric Bass
-; + Brass. The intro uses program 55 (C0 37): Upright Bass + Brass.
-; These are EMT-10 native patches, not General MIDI program numbers.
-
+; Original ostinato, now voiced independently on GM channels 1-4.
 ; Original six-pixel-wide, three-pixel-high sprite artwork.
 row_offsets: db 0,1,3,5,6
 row_phases: db 0,2,1,0,2
@@ -1883,107 +1934,202 @@ tempo30: db 6,5,4,3,2          ; Formation ay=2..6; 200..67 ms.
 bassline: db 36,36,43,36,39,39,46,39,41,41,48,41,38,38,45,38
 leadline: db 67,72,70,74,70,75,74,77,72,77,75,79,69,74,72,67
 
-; 14 bytes: CC64,66,67,123 value 0, then program change 71.
-; cleanup_midi is 18 bytes with two placeholder note-offs; patched at exit.
-; intro_setup is the same four controller resets without a patch change.
-setup_midi: db 176,64,0,176,66,0,176,67,0,176,123,0,192,71
-cleanup_midi: db 128,0,0,128,0,0,176,64,0,176,66,0,176,67,0,176,123,0
-intro_setup: db 176,64,0,176,66,0,176,67,0,176,123,0
+gm_open: db 88,240,126,127,9,1,247
+setup_midi: db 192,38,193,62,194,81,195,90,196,80,197,127,198,103,199,55
+cleanup_midi: db 176,64,0,176,120,0,177,64,0,177,120,0,178,64,0,178,120,0,179,64,0,179,120,0,180,64,0,180,120,0,181,64,0,181,120,0,182,64,0,182,120,0,183,64,0,183,120,0,185,64,0,185,120,0
+fx_clear: db 180,120,0,181,120,0,183,120,0,185,120,0,199,55,228,0,64
+fx_table: dw fx_laser,fx_alien,fx_damage,fx_ufo,fx_wave,fx_over
+fx_laser:
+    db 1,6,228,0,64,148,88,110
+    db 1,3,228,0,32
+    db 1,3,228,0,0
+    db 1,6,132,88,0,228,0,64
+    db 0,0
+fx_alien:
+    db 2,6,149,43,105,153,40,105
+    db 3,6,133,43,0,137,40,0
+    db 0,0
+fx_damage:
+    db 3,9,149,36,127,153,36,120,151,48,110
+    db 5,9,133,36,0,137,36,0,135,48,0
+    db 0,0
+fx_ufo:
+    db 3,9,149,55,120,153,49,115,151,72,105
+    db 4,9,133,55,0,137,49,0,135,72,0
+    db 0,0
+fx_wave:
+    db 3,5,199,62,151,60,100
+    db 3,6,135,60,0,151,67,100
+    db 3,9,135,67,0,151,72,110,151,76,100
+    db 3,8,135,72,0,135,76,0,199,55
+    db 0,0
+fx_over:
+    db 4,3,151,72,100
+    db 4,6,135,72,0,151,67,95
+    db 4,6,135,67,0,151,63,90
+    db 6,6,135,63,0,151,48,95
+    db 4,3,135,48,0
+    db 0,0
+ufo_on: db 230,0,64,150,69,72
+ufo_off: db 134,69,0,230,0,64
+ufo_bend_low: db 230,0,32
+ufo_bend_high: db 230,0,96
 ; Auto-generated by embed_intro.py. Do not edit these records by hand.
-; Each record: absolute timer tick, byte count (<=18), MIDI payload.
-; Count zero = end marker. intro_pitches is a zero-terminated cleanup list.
+; Each record: absolute timer tick, byte count (<=64), MIDI payload.
+; Count zero = end marker.
 ; BEGIN GENERATED INTRO TABLES
 intro25:
-    db 0,5,192,55,144,36,86
+    db 0,31,192,38,193,62,194,81,195,90,196,80,197,127,198,103,199,55,144,36,86,146,60,48,147,48,58,147,55,45,153,36,70
+    db 4,3,137,36,0
+    db 5,3,130,60,0
     db 9,3,128,36,0
-    db 13,3,144,36,67
+    db 13,9,144,36,67,146,60,48,153,42,48
+    db 16,3,137,42,0
+    db 17,3,130,60,0
     db 22,3,128,36,0
-    db 25,3,144,39,67
+    db 25,9,144,39,67,146,63,48,153,36,70
+    db 29,3,137,36,0
+    db 30,3,130,63,0
     db 34,3,128,39,0
-    db 38,3,144,35,67
-    db 47,3,128,35,0
-    db 50,6,144,36,86,144,60,91
+    db 38,9,144,35,67,146,59,48,153,42,48
+    db 41,3,137,42,0
+    db 42,3,130,59,0
+    db 47,9,128,35,0,131,48,0,131,55,0
+    db 50,18,144,36,86,145,60,91,146,60,48,147,51,58,147,58,45,153,36,70
+    db 54,3,137,36,0
+    db 55,3,130,60,0
     db 59,3,128,36,0
-    db 60,3,128,60,0
-    db 63,6,144,43,67,144,63,91
+    db 60,3,129,60,0
+    db 63,12,144,43,67,145,63,91,146,67,48,153,42,48
+    db 66,3,137,42,0
+    db 67,3,130,67,0
     db 72,3,128,43,0
-    db 73,3,128,63,0
-    db 75,6,144,39,67,144,67,91
+    db 73,3,129,63,0
+    db 75,12,144,39,67,145,67,91,146,63,48,153,36,70
+    db 79,3,137,36,0
+    db 80,3,130,63,0
     db 84,3,128,39,0
-    db 85,3,128,67,0
-    db 88,6,144,35,67,144,70,91
-    db 97,3,128,35,0
-    db 98,3,128,70,0
-    db 100,12,144,36,86,144,60,100,144,63,100,144,67,100
+    db 85,3,129,67,0
+    db 88,12,144,35,67,145,70,91,146,59,48,153,42,48
+    db 91,3,137,42,0
+    db 92,3,130,59,0
+    db 97,9,128,35,0,131,51,0,131,58,0
+    db 98,3,129,70,0
+    db 100,24,144,36,86,145,60,96,145,63,96,145,67,96,146,60,48,147,48,58,147,55,45,153,36,70
+    db 104,3,137,36,0
+    db 105,3,130,60,0
     db 109,3,128,36,0
-    db 112,9,128,60,0,128,63,0,128,67,0
-    db 113,3,144,36,67
+    db 112,9,129,60,0,129,63,0,129,67,0
+    db 113,9,144,36,67,146,60,48,153,42,48
+    db 116,3,137,42,0
+    db 117,3,130,60,0
     db 122,3,128,36,0
-    db 125,12,144,41,67,144,62,100,144,65,100,144,70,100
+    db 125,18,144,41,67,145,62,96,145,65,96,145,70,96,146,65,48,153,36,70
+    db 129,3,137,36,0
+    db 130,3,130,65,0
     db 134,3,128,41,0
-    db 137,9,128,62,0,128,65,0,128,70,0
-    db 138,3,144,43,67
-    db 147,3,128,43,0
-    db 150,6,144,38,86,144,70,91
+    db 137,9,129,62,0,129,65,0,129,70,0
+    db 138,9,144,43,67,146,67,48,153,42,48
+    db 141,3,137,42,0
+    db 142,3,130,67,0
+    db 147,9,128,43,0,131,48,0,131,55,0
+    db 150,18,144,38,86,145,70,91,146,62,48,147,46,58,147,53,45,153,36,70
+    db 154,3,137,36,0
+    db 155,3,130,62,0
     db 159,3,128,38,0
-    db 160,3,128,70,0
-    db 163,6,144,35,67,144,67,91
+    db 160,3,129,70,0
+    db 163,12,144,35,67,145,67,91,146,59,48,153,42,48
+    db 166,3,137,42,0
+    db 167,3,130,59,0
     db 172,3,128,35,0
-    db 173,3,128,67,0
-    db 175,6,144,36,67,144,63,91
+    db 173,3,129,67,0
+    db 175,12,144,36,67,145,63,91,146,60,48,153,36,70
+    db 179,3,137,36,0
+    db 180,3,130,60,0
     db 184,3,128,36,0
-    db 185,3,128,63,0
-    db 188,15,144,36,67,144,60,100,144,63,100,144,67,100,144,72,100
-    db 197,3,128,36,0
-    db 199,12,128,60,0,128,63,0,128,67,0,128,72,0
-    db 200,3,176,123,0
+    db 185,3,129,63,0
+    db 188,21,144,36,67,145,60,96,145,63,96,145,67,96,145,72,96,146,60,48,153,42,48
+    db 191,3,137,42,0
+    db 192,3,130,60,0
+    db 197,9,128,36,0,131,46,0,131,53,0
+    db 199,12,129,60,0,129,63,0,129,67,0,129,72,0
     db 200,0
 intro30:
-    db 0,5,192,55,144,36,86
+    db 0,31,192,38,193,62,194,81,195,90,196,80,197,127,198,103,199,55,144,36,86,146,60,48,147,48,58,147,55,45,153,36,70
+    db 5,3,137,36,0
+    db 6,3,130,60,0
     db 11,3,128,36,0
-    db 15,3,144,36,67
+    db 15,9,144,36,67,146,60,48,153,42,48
+    db 19,3,137,42,0
+    db 21,3,130,60,0
     db 26,3,128,36,0
-    db 30,3,144,39,67
+    db 30,9,144,39,67,146,63,48,153,36,70
+    db 35,3,137,36,0
+    db 36,3,130,63,0
     db 41,3,128,39,0
-    db 45,3,144,35,67
-    db 56,3,128,35,0
-    db 60,6,144,36,86,144,60,91
+    db 45,9,144,35,67,146,59,48,153,42,48
+    db 49,3,137,42,0
+    db 51,3,130,59,0
+    db 56,9,128,35,0,131,48,0,131,55,0
+    db 60,18,144,36,86,145,60,91,146,60,48,147,51,58,147,58,45,153,36,70
+    db 65,3,137,36,0
+    db 66,3,130,60,0
     db 71,3,128,36,0
-    db 73,3,128,60,0
-    db 75,6,144,43,67,144,63,91
+    db 73,3,129,60,0
+    db 75,12,144,43,67,145,63,91,146,67,48,153,42,48
+    db 79,3,137,42,0
+    db 81,3,130,67,0
     db 86,3,128,43,0
-    db 88,3,128,63,0
-    db 90,6,144,39,67,144,67,91
+    db 88,3,129,63,0
+    db 90,12,144,39,67,145,67,91,146,63,48,153,36,70
+    db 95,3,137,36,0
+    db 96,3,130,63,0
     db 101,3,128,39,0
-    db 103,3,128,67,0
-    db 105,6,144,35,67,144,70,91
-    db 116,3,128,35,0
-    db 118,3,128,70,0
-    db 120,12,144,36,86,144,60,100,144,63,100,144,67,100
+    db 103,3,129,67,0
+    db 105,12,144,35,67,145,70,91,146,59,48,153,42,48
+    db 109,3,137,42,0
+    db 111,3,130,59,0
+    db 116,9,128,35,0,131,51,0,131,58,0
+    db 118,3,129,70,0
+    db 120,24,144,36,86,145,60,96,145,63,96,145,67,96,146,60,48,147,48,58,147,55,45,153,36,70
+    db 125,3,137,36,0
+    db 126,3,130,60,0
     db 131,3,128,36,0
-    db 134,9,128,60,0,128,63,0,128,67,0
-    db 135,3,144,36,67
+    db 134,9,129,60,0,129,63,0,129,67,0
+    db 135,9,144,36,67,146,60,48,153,42,48
+    db 139,3,137,42,0
+    db 141,3,130,60,0
     db 146,3,128,36,0
-    db 150,12,144,41,67,144,62,100,144,65,100,144,70,100
+    db 150,18,144,41,67,145,62,96,145,65,96,145,70,96,146,65,48,153,36,70
+    db 155,3,137,36,0
+    db 156,3,130,65,0
     db 161,3,128,41,0
-    db 164,9,128,62,0,128,65,0,128,70,0
-    db 165,3,144,43,67
-    db 176,3,128,43,0
-    db 180,6,144,38,86,144,70,91
+    db 164,9,129,62,0,129,65,0,129,70,0
+    db 165,9,144,43,67,146,67,48,153,42,48
+    db 169,3,137,42,0
+    db 171,3,130,67,0
+    db 176,9,128,43,0,131,48,0,131,55,0
+    db 180,18,144,38,86,145,70,91,146,62,48,147,46,58,147,53,45,153,36,70
+    db 185,3,137,36,0
+    db 186,3,130,62,0
     db 191,3,128,38,0
-    db 193,3,128,70,0
-    db 195,6,144,35,67,144,67,91
+    db 193,3,129,70,0
+    db 195,12,144,35,67,145,67,91,146,59,48,153,42,48
+    db 199,3,137,42,0
+    db 201,3,130,59,0
     db 206,3,128,35,0
-    db 208,3,128,67,0
-    db 210,6,144,36,67,144,63,91
+    db 208,3,129,67,0
+    db 210,12,144,36,67,145,63,91,146,60,48,153,36,70
+    db 215,3,137,36,0
+    db 216,3,130,60,0
     db 221,3,128,36,0
-    db 223,3,128,63,0
-    db 225,15,144,36,67,144,60,100,144,63,100,144,67,100,144,72,100
-    db 236,3,128,36,0
-    db 239,12,128,60,0,128,63,0,128,67,0,128,72,0
-    db 240,3,176,123,0
+    db 223,3,129,63,0
+    db 225,21,144,36,67,145,60,96,145,63,96,145,67,96,145,72,96,146,60,48,153,42,48
+    db 229,3,137,42,0
+    db 231,3,130,60,0
+    db 236,9,128,36,0,131,46,0,131,53,0
+    db 239,12,129,60,0,129,63,0,129,67,0,129,72,0
     db 240,0
-intro_pitches: db 35,36,38,39,41,43,60,62,63,65,67,70,72,0
 ; END GENERATED INTRO TABLES
 
 ; ==========================================================================
@@ -2000,7 +2146,7 @@ demogate: db 0                 ; Ignore launch key until release.
 demoindex: db 0                ; Next patrol lane index.
 demoticks: dw 0                ; Remaining observed game updates.
 savedsp: dw 0                   ; Original LDOS stack pointer.
-midi: db 0                      ; 0=cassette only, 1=MIDI enabled.
+midi: db 0                      ; 0=audio unavailable, 1=MIDI enabled.
 musicrate: db 6                 ; Ticks per gameplay note pair (5/6).
 musicwait: db 0                 ; LDOS ticks to next pair.
 musicclock: db 0                ; Last consumed LDOS tick (modulo 256).
@@ -2044,7 +2190,13 @@ row_dest: dw 0                  ; Cached destination, advances seven cells per a
 row_shot: db 0                  ; Current row can intersect active laser.
 row_sprite: dw 0                ; Cached packed sprite pointer for current row.
 flagptr: dw 0                   ; Pointer to current presence flag.
-queue: ds 18                    ; 18-byte linear UART batch.
+fxptr: dw 0
+fxactive: db 0
+fxwait: db 0
+ufoaudio: db 0
+ufophase: db 0
+ending: db 0
+queue: ds 64                    ; 64-byte linear UART batch.
 aliens: ds 35                   ; 5 rows x 7 live flags.
 shield: ds 128                  ; Two rows, each 64 cells.
 screen: ds 1024                 ; 64*16 off-screen character buffer.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Embed the original INTRO.MID as absolute LDOS tick events, two clock rates.
+"""Embed the General MIDI INTRO.MID as absolute LDOS tick events, two clock rates.
 No dependencies. No MIDI parsing or disk reads during the game.
 """
 from pathlib import Path
@@ -25,10 +25,10 @@ def tables():
             if kind==81:tempo=int.from_bytes(payload,'big')
             if kind==47:break
             continue
-        assert s in (128,144,176,192)
-        n=1 if s==192 else 2; data=bytes([s])+raw[i:i+n];i+=n
+        assert s >> 4 in (8,9,11,12)
+        n=1 if s >> 4 == 12 else 2; data=bytes([s])+raw[i:i+n];i+=n
         assert all(x<128 for x in data[1:])
-        if s==144 and data[2]:pitches.add(data[1])
+        if s >> 4 == 9 and data[2]:pitches.add(data[1])
         events.append((elapsed,data))
     assert elapsed==8*96*1000000
     result=[]
@@ -41,13 +41,12 @@ def tables():
         for at,messages in sorted(groups.items()):
             chunk=bytearray()
             for data in messages:
-                if len(chunk)+len(data)>18:
+                if len(chunk)+len(data)>64:
                     lines.append('    db '+','.join(map(str,[at,len(chunk),*chunk])));chunk.clear()
                 chunk.extend(data)
             if chunk:lines.append('    db '+','.join(map(str,[at,len(chunk),*chunk])))
         lines.append(f'    db {8*hz},0')
         result.extend(lines)
-    result.append('intro_pitches: db '+','.join(map(str,sorted(pitches)))+',0')
     return '\n'.join(result)+'\n'
 
 if __name__=='__main__':
