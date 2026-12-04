@@ -25,7 +25,7 @@ def tables():
             if kind==81:tempo=int.from_bytes(payload,'big')
             if kind==47:break
             continue
-        assert s >> 4 in (8,9,11,12)
+        assert s >> 4 in (8,9,11,12,14)
         n=1 if s >> 4 == 12 else 2; data=bytes([s])+raw[i:i+n];i+=n
         assert all(x<128 for x in data[1:])
         if s >> 4 == 9 and data[2]:pitches.add(data[1])
